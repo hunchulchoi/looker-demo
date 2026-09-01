@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Pool } from 'pg';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const itWithDatabase = databaseUrl ? it : it.skip;
@@ -115,6 +116,69 @@ describe('database migrations', () => {
         ),
       ).rejects.toMatchObject({ code: '23514' });
     } finally {
+      await pool.end();
+    }
+  });
+
+  itWithDatabase('upgrades a pre-fix reprocessing table with the 31-day range limit', async () => {
+    const { runMigrations } = await import('../../src/db/migrate.js');
+    const schema = 'migration_upgrade_path';
+    const pool = new Pool({
+      connectionString: databaseUrl!,
+      options: `-c search_path=${schema}`,
+    });
+
+    try {
+      await pool.query(`drop schema if exists ${schema} cascade`);
+      await pool.query(`create schema ${schema}`);
+      await pool.query(`
+        create table reprocessing_jobs (
+          id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+          job_type TEXT NOT NULL,
+          data_type TEXT NOT NULL,
+          source_system TEXT NOT NULL DEFAULT 'mock',
+          store_id TEXT,
+          requested_from TIMESTAMPTZ NOT NULL,
+          requested_to TIMESTAMPTZ NOT NULL,
+          status TEXT NOT NULL CHECK (
+            status IN ('PENDING', 'RUNNING', 'SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCEL_REQUESTED', 'CANCELLED')
+          ),
+          requested_by TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          started_at TIMESTAMPTZ,
+          completed_at TIMESTAMPTZ,
+          cancel_requested_at TIMESTAMPTZ,
+          received_count INTEGER NOT NULL DEFAULT 0,
+          inserted_count INTEGER NOT NULL DEFAULT 0,
+          updated_count INTEGER NOT NULL DEFAULT 0,
+          unchanged_count INTEGER NOT NULL DEFAULT 0,
+          quarantined_count INTEGER NOT NULL DEFAULT 0,
+          failed_count INTEGER NOT NULL DEFAULT 0,
+          error_message TEXT,
+          CHECK (requested_to >= requested_from)
+        )
+      `);
+
+      const before = await pool.query<{ conname: string }>(`
+        select conname
+        from pg_constraint
+        where conrelid = 'reprocessing_jobs'::regclass
+          and conname = 'reprocessing_jobs_max_range_31_days_check'
+      `);
+      expect(before.rows).toHaveLength(0);
+
+      await runMigrations(pool);
+
+      await expect(
+        pool.query(`
+          insert into reprocessing_jobs (
+            job_type, data_type, requested_from, requested_to, status, requested_by
+          ) values ('MANUAL', 'sales', '2026-01-01T00:00:00Z', '2026-02-02T00:00:00Z', 'PENDING', 'admin')
+        `),
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(runMigrations(pool)).resolves.toBeUndefined();
+    } finally {
+      await pool.query(`drop schema if exists ${schema} cascade`);
       await pool.end();
     }
   });
