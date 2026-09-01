@@ -25,6 +25,7 @@ export interface BuildServerOptions {
   latencyMs?: number;
   enableGeneration?: boolean;
   onGeneratorReady?: (generate: () => void) => void;
+  onClose?: () => void | Promise<void>;
   logger?: boolean;
   admin?: AdminRouteOptions;
 }
@@ -64,6 +65,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
   app.addHook('onClose', () => {
     if (tickInterval) clearInterval(tickInterval);
   });
+  if (options.onClose) app.addHook('onClose', options.onClose);
 
   registerMockRoutes(app, store, {
     errorRate: Math.max(0, Math.min(1, errorRate)),
@@ -87,23 +89,23 @@ async function start(): Promise<void> {
     overlapMinutes: config.overlapMinutes,
   });
   const reprocessing = new ReprocessingService({ pool, ingestion, sourceSystem: 'mock' });
+  const reconciliation = new ReconciliationService({ adapter: source, pool, sourceSystem: 'mock' });
+  let stopSchedulers: (() => Promise<void>) | undefined;
   const app = buildServer({
     seed: config.mockSeed,
     generationIntervalMs: config.generationIntervalMs,
     enableGeneration: false,
     onGeneratorReady: (next) => { generate = next; },
+    onClose: async () => {
+      await stopSchedulers?.();
+      await pool.end();
+    },
     logger: true,
     admin: {
       service: reprocessing,
       adminPasswordHash: config.adminPasswordHash,
       secureCookies: process.env.NODE_ENV === 'production',
     },
-  });
-  const reconciliation = new ReconciliationService({ adapter: source, pool, sourceSystem: 'mock' });
-  let stopSchedulers: (() => Promise<void>) | undefined;
-  app.addHook('onClose', async () => {
-    await stopSchedulers?.();
-    await pool.end();
   });
   await app.listen({ port: config.port, host: '0.0.0.0' });
   await reprocessing.start();

@@ -67,7 +67,8 @@ export class PageRepository {
   ): Promise<void> {
     const result = await this.db.query(`
       update reprocessing_jobs set lease_expires_at = $4
-      where id = $1 and worker_id = $2 and fencing_token = $3 and status = 'RUNNING'
+      where id = $1 and worker_id = $2 and fencing_token = $3
+        and status in ('RUNNING', 'CANCEL_REQUESTED')
       returning id
     `, [jobId, workerId, fencingToken, leaseExpiresAt]);
     if (result.rowCount !== 1) throw new ReprocessingLeaseLostError();

@@ -157,6 +157,7 @@ export class ReprocessingService {
   private recoveryPromise?: Promise<void>;
   private recoveryTimer?: unknown;
   private readonly heartbeatTimers = new Set<unknown>();
+  private readonly activeExecutions = new Set<Promise<void>>();
   private drainRequested = false;
   private stopped = false;
 
@@ -202,9 +203,14 @@ export class ReprocessingService {
     for (const timer of this.heartbeatTimers) this.scheduler.clearTimeout(timer);
     this.heartbeatTimers.clear();
     await this.recoveryPromise?.catch(() => undefined);
+    await this.drainPromise?.catch(() => undefined);
+    while (this.activeExecutions.size > 0) {
+      await Promise.allSettled([...this.activeExecutions]);
+    }
   }
 
   enqueue(): Promise<void> {
+    if (this.stopped) return this.drainPromise ?? Promise.resolve();
     this.drainRequested = true;
     if (!this.drainPromise) {
       this.drainPromise = (async () => {
@@ -222,18 +228,18 @@ export class ReprocessingService {
     this.recoveryTimer = this.scheduler.setTimeout(async () => {
       this.recoveryTimer = undefined;
       if (this.stopped) return;
-      this.recoveryPromise = (async () => {
-        await this.recoverStaleJobs();
-        await this.enqueue();
-      })();
+      this.recoveryPromise = this.recoverStaleJobs();
+      let recovered = false;
       try {
         await this.recoveryPromise;
+        recovered = true;
       } catch {
         // A later bounded scan retries transient recovery failures.
       } finally {
         this.recoveryPromise = undefined;
         this.scheduleRecovery();
       }
+      if (recovered && !this.stopped) void this.enqueue().catch(() => undefined);
     }, this.recoveryIntervalMs);
   }
 
@@ -300,19 +306,37 @@ export class ReprocessingService {
     }
   }
 
-  async runNext(): Promise<void> {
+  runNext(): Promise<void> {
+    return this.trackExecution(this.runOne());
+  }
+
+  private async runOne(): Promise<void> {
+    if (this.stopped) return;
     const claimed = await this.claimNext();
     if (!claimed) return;
 
     await this.runClaimed(claimed);
   }
 
-  async runUntilIdle(): Promise<void> {
-    while (true) {
+  runUntilIdle(): Promise<void> {
+    return this.trackExecution(this.drainUntilIdle());
+  }
+
+  private async drainUntilIdle(): Promise<void> {
+    while (!this.stopped) {
       const claimed = await this.claimNext();
       if (!claimed) return;
       await this.runClaimed(claimed);
     }
+  }
+
+  private trackExecution(execution: Promise<void>): Promise<void> {
+    this.activeExecutions.add(execution);
+    void execution.then(
+      () => this.activeExecutions.delete(execution),
+      () => this.activeExecutions.delete(execution),
+    );
+    return execution;
   }
 
   private async runClaimed(claimed: ClaimedJob): Promise<void> {
@@ -327,15 +351,20 @@ export class ReprocessingService {
         reprocessingJobId: claimed.id,
         beforePageCommit: async (page) => this.assertPageLease(page, claimed),
         onPageCommitted: async (counts, page) => this.updateCounters(claimed, counts, page),
-        shouldContinue: async () => this.renewLease(claimed),
+        shouldContinue: async () => !this.stopped && this.renewLease(claimed),
       });
+      if (this.stopped) {
+        await this.releaseForShutdown(claimed, result);
+        return;
+      }
       const processed = result.inserted + result.updated + result.unchanged + result.quarantined;
       const status: ReprocessingStatus = result.failed > 0
         ? (processed > 0 ? 'PARTIAL' : 'FAILED')
         : result.quarantined > 0 ? 'PARTIAL' : 'SUCCEEDED';
       await this.finish(claimed, status, result);
     } catch (error) {
-      await this.finishFailure(claimed, error);
+      if (this.stopped) await this.releaseForShutdown(claimed);
+      else await this.finishFailure(claimed, error);
     } finally {
       stopHeartbeat();
     }
@@ -522,6 +551,7 @@ export class ReprocessingService {
   }
 
   private async claimNext(): Promise<ClaimedJob | undefined> {
+    if (this.stopped) return undefined;
     const client = await this.options.pool.connect();
     try {
       await client.query('begin');
@@ -538,6 +568,10 @@ export class ReprocessingService {
       const pending = result.rows[0];
       await lockTarget(client, pending.source_system, pending.data_type, pending.store_id ?? undefined);
       if (await overlapsExecutingJob(client, pending)) {
+        await client.query('commit');
+        return undefined;
+      }
+      if (this.stopped) {
         await client.query('commit');
         return undefined;
       }
@@ -607,16 +641,35 @@ export class ReprocessingService {
     if (final.rows[0]?.status === 'CANCELLED') await this.finalizeCancelAudit(job.id);
   }
 
+  private async releaseForShutdown(job: ClaimedJob, result?: IngestionResult): Promise<void> {
+    const released = await this.options.pool.query<{ status: ReprocessingStatus }>(`
+      update reprocessing_jobs set
+        status = case when status = 'CANCEL_REQUESTED' then 'CANCELLED' else 'PENDING' end,
+        started_at = case when status = 'CANCEL_REQUESTED' then started_at else null end,
+        completed_at = case when status = 'CANCEL_REQUESTED' then $3::timestamptz else null end,
+        worker_id = null, lease_expires_at = null,
+        received_count = coalesce($4, received_count), inserted_count = coalesce($5, inserted_count),
+        updated_count = coalesce($6, updated_count), unchanged_count = coalesce($7, unchanged_count),
+        quarantined_count = coalesce($8, quarantined_count), failed_count = coalesce($9, failed_count)
+      where id = $1 and worker_id = $2 and fencing_token = $10 and status = any($11::text[])
+      returning status
+    `, [job.id, this.workerId, this.clock(), result?.received ?? null, result?.inserted ?? null,
+      result?.updated ?? null, result?.unchanged ?? null, result?.quarantined ?? null,
+      result?.failed ?? null, job.fencingToken, EXECUTING_STATUSES]);
+    if (released.rows[0]?.status === 'CANCELLED') await this.finalizeCancelAudit(job.id);
+  }
+
   private async assertPageLease(page: PageRepository, job: ClaimedJob): Promise<void> {
     await page.assertReprocessingLease(job.id, this.workerId, job.fencingToken, this.leaseDeadline());
   }
 
-  private async renewLease(job: ClaimedJob): Promise<boolean> {
+  private async renewLease(job: ClaimedJob, includeCancellation = false): Promise<boolean> {
     const result = await this.options.pool.query(`
       update reprocessing_jobs set lease_expires_at = $4
-      where id = $1 and worker_id = $2 and fencing_token = $3 and status = 'RUNNING'
+      where id = $1 and worker_id = $2 and fencing_token = $3 and status = any($5::text[])
       returning id
-    `, [job.id, this.workerId, job.fencingToken, this.leaseDeadline()]);
+    `, [job.id, this.workerId, job.fencingToken, this.leaseDeadline(),
+      includeCancellation ? EXECUTING_STATUSES : ['RUNNING']]);
     return result.rowCount === 1;
   }
 
@@ -629,7 +682,7 @@ export class ReprocessingService {
         this.heartbeatTimers.delete(timer);
         if (!active || this.stopped) return;
         try {
-          if (await this.renewLease(job)) schedule();
+          if (await this.renewLease(job, true)) schedule();
           else active = false;
         } catch {
           active = false;

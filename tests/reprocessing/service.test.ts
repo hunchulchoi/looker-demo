@@ -313,6 +313,8 @@ describeWithDatabase('manual reprocessing service', () => {
     now += 6_000;
     await scheduler.runNext();
 
+    await waitFor(async () => (await service.get(Number(job.rows[0].id))).status === 'SUCCEEDED');
+
     await expect(service.get(Number(job.rows[0].id))).resolves.toMatchObject({ status: 'SUCCEEDED' });
     await expect(pool.query(`
       select status, completed_at is not null as completed from ingestion_runs
@@ -324,6 +326,67 @@ describeWithDatabase('manual reprocessing service', () => {
 
     await service.stop();
     expect(scheduler.pending).toBe(0);
+  });
+
+  it('keeps periodic recovery scanning while an existing queue drain is still active', async () => {
+    let now = Date.now();
+    const scheduler = new FakeScheduler();
+    const activeStarted = deferred();
+    const releaseActive = deferred();
+    const service = new ReprocessingService({
+      pool, sourceSystem: 'mock', workerId: 'busy-worker', leaseMs: 15_000,
+      clock: () => new Date(now), recoveryIntervalMs: 1_000, scheduler,
+      ingestion: {
+        ingest: async () => {
+          activeStarted.resolve();
+          await releaseActive.promise;
+          return emptyResult();
+        },
+      },
+    } as never);
+    await service.createJobs({ type: 'sales', from: '2026-08-01', to: '2026-08-02' }, 'admin');
+    const expiring = await pool.query<{ id: string }>(`
+      insert into reprocessing_jobs (
+        job_type, data_type, requested_from, requested_to, status, requested_by, started_at,
+        worker_id, lease_expires_at
+      ) values ('MANUAL', 'production', '2026-08-01', '2026-08-02', 'RUNNING', 'admin', $1,
+        'orphan-worker', $2) returning id
+    `, [new Date(now - 10_000), new Date(now + 1_500)]);
+
+    const startup = service.start();
+    await activeStarted.promise;
+    const markerJob = await pool.query<{ id: string }>(`
+      insert into reprocessing_jobs (
+        job_type, data_type, requested_from, requested_to, status, requested_by, completed_at
+      ) values ('MANUAL', 'discounts', '2026-07-01', '2026-07-02', 'SUCCEEDED', 'admin', $1)
+      returning id
+    `, [new Date(now)]);
+    const markerRun = await pool.query<{ id: string }>(`
+      insert into ingestion_runs (
+        run_type, data_type, source_system, status, requested_from, requested_to, reprocessing_job_id
+      ) values ('MANUAL', 'discounts', 'mock', 'RUNNING', '2026-07-01', '2026-07-02', $1)
+      returning id
+    `, [markerJob.rows[0].id]);
+
+    now += 1_000;
+    const firstRecovery = scheduler.runByDelay(1_000);
+    await waitFor(async () => {
+      const result = await pool.query<{ status: string }>('select status from ingestion_runs where id = $1', [markerRun.rows[0].id]);
+      return result.rows[0]?.status === 'FAILED';
+    });
+    await flushTasks();
+
+    const rescheduledWhileBusy = scheduler.countByDelay(1_000) > 0;
+    now += 1_000;
+    if (rescheduledWhileBusy) await scheduler.runByDelay(1_000);
+    const statusWhileBusy = await serviceStatus(pool, Number(expiring.rows[0].id));
+
+    releaseActive.resolve();
+    await Promise.all([startup, firstRecovery]);
+    await service.stop();
+
+    expect(rescheduledWhileBusy).toBe(true);
+    expect(statusWhileBusy).toBe('PENDING');
   });
 
   it('closes a persisted RUNNING ingestion run whose linked job is already terminal', async () => {
@@ -459,6 +522,132 @@ describeWithDatabase('manual reprocessing service', () => {
     release.resolve();
     await running;
     await service.stop();
+    expect(scheduler.pending).toBe(0);
+  });
+
+  it('commits a fetched page after cancellation and stops without recording a failure', async () => {
+    let now = Date.now();
+    const secondFetchStarted = deferred();
+    const releaseSecondFetch = deferred();
+    let fetchCount = 0;
+    const records = [
+      {
+        id: 'sale-cancel-1', storeId: 'store-gangnam', createdAt: '2026-08-01T00:10:00Z',
+        updatedAt: '2026-08-01T00:10:00Z', status: 'completed',
+        payload: { orderNumber: 'ORD-C1', items: [], grossAmount: 1000, discountAmount: 0, netAmount: 1000 },
+      },
+      {
+        id: 'sale-cancel-2', storeId: 'store-gangnam', createdAt: '2026-08-01T00:20:00Z',
+        updatedAt: '2026-08-01T00:20:00Z', status: 'completed',
+        payload: { orderNumber: 'ORD-C2', items: [], grossAmount: 2000, discountAmount: 0, netAmount: 2000 },
+      },
+    ];
+    const ingestion = new IngestionService({
+      adapter: {
+        fetchPage: async () => {
+          fetchCount += 1;
+          if (fetchCount === 1) return { items: [records[0]], nextCursor: 'next' };
+          if (fetchCount === 2) {
+            secondFetchStarted.resolve();
+            await releaseSecondFetch.promise;
+            return { items: [records[1]], nextCursor: 'must-not-fetch' };
+          }
+          return { items: [], nextCursor: null };
+        },
+      },
+      repository: new IngestionRepository(pool), sourceSystem: 'mock', overlapMinutes: 0,
+      retry: { sleep: async () => undefined },
+    });
+    const scheduler = new FakeScheduler();
+    const service = new ReprocessingService({
+      pool, ingestion, sourceSystem: 'mock', workerId: 'cancel-worker', scheduler,
+      leaseMs: 300, clock: () => new Date(now),
+    } as never);
+    const [job] = await service.createJobs({
+      type: 'sales', from: '2026-08-01T00:00:00Z', to: '2026-08-01T01:00:00Z',
+      storeId: 'store-gangnam',
+    }, 'admin');
+
+    const running = service.runNext();
+    await secondFetchStarted.promise;
+    const leaseBeforeCancelHeartbeat = await leaseExpiry(pool, job.id);
+    await service.cancel(job.id, 'admin');
+    now += 100;
+    await scheduler.runNext();
+    const leaseAfterCancelHeartbeat = await leaseExpiry(pool, job.id);
+    releaseSecondFetch.resolve();
+    await running;
+
+    expect(leaseAfterCancelHeartbeat.getTime()).toBeGreaterThan(leaseBeforeCancelHeartbeat.getTime());
+    expect(fetchCount).toBe(2);
+    await expect(pool.query('select source_record_id from sales order by id')).resolves.toMatchObject({
+      rows: [{ source_record_id: 'sale-cancel-1' }, { source_record_id: 'sale-cancel-2' }],
+    });
+    await expect(service.get(job.id)).resolves.toMatchObject({
+      status: 'CANCELLED', received: 2, inserted: 2, failed: 0,
+    });
+    await expect(pool.query('select count(*)::int as count from ingestion_failures')).resolves.toMatchObject({
+      rows: [{ count: 0 }],
+    });
+    await service.stop();
+  });
+
+  it('waits for an in-flight page on stop, prevents another fetch, and releases the job to pending', async () => {
+    const secondFetchStarted = deferred();
+    const releaseSecondFetch = deferred();
+    let fetchCount = 0;
+    const records = [
+      {
+        id: 'sale-stop-1', storeId: 'store-gangnam', createdAt: '2026-08-01T00:10:00Z',
+        updatedAt: '2026-08-01T00:10:00Z', status: 'completed',
+        payload: { orderNumber: 'ORD-S1', items: [], grossAmount: 1000, discountAmount: 0, netAmount: 1000 },
+      },
+      {
+        id: 'sale-stop-2', storeId: 'store-gangnam', createdAt: '2026-08-01T00:20:00Z',
+        updatedAt: '2026-08-01T00:20:00Z', status: 'completed',
+        payload: { orderNumber: 'ORD-S2', items: [], grossAmount: 2000, discountAmount: 0, netAmount: 2000 },
+      },
+    ];
+    const ingestion = new IngestionService({
+      adapter: {
+        fetchPage: async () => {
+          fetchCount += 1;
+          if (fetchCount === 1) return { items: [records[0]], nextCursor: 'next' };
+          if (fetchCount === 2) {
+            secondFetchStarted.resolve();
+            await releaseSecondFetch.promise;
+            return { items: [records[1]], nextCursor: 'must-not-fetch' };
+          }
+          return { items: [], nextCursor: null };
+        },
+      },
+      repository: new IngestionRepository(pool), sourceSystem: 'mock', overlapMinutes: 0,
+      retry: { sleep: async () => undefined },
+    });
+    const scheduler = new FakeScheduler();
+    const service = new ReprocessingService({
+      pool, ingestion, sourceSystem: 'mock', workerId: 'stopping-worker', scheduler,
+    } as never);
+    const [job] = await service.createJobs({
+      type: 'sales', from: '2026-08-01T00:00:00Z', to: '2026-08-01T01:00:00Z',
+      storeId: 'store-gangnam',
+    }, 'admin');
+
+    const running = service.runNext();
+    await secondFetchStarted.promise;
+    let stopResolved = false;
+    const stopping = service.stop().then(() => { stopResolved = true; });
+    await flushTasks();
+    const resolvedBeforeCurrentPage = stopResolved;
+    releaseSecondFetch.resolve();
+    await Promise.all([running, stopping]);
+
+    expect(resolvedBeforeCurrentPage).toBe(false);
+    expect(fetchCount).toBe(2);
+    await expect(service.get(job.id)).resolves.toMatchObject({ status: 'PENDING', received: 2, inserted: 2 });
+    await expect(pool.query(`
+      select worker_id, lease_expires_at from reprocessing_jobs where id = $1
+    `, [job.id])).resolves.toMatchObject({ rows: [{ worker_id: null, lease_expires_at: null }] });
     expect(scheduler.pending).toBe(0);
   });
 
@@ -715,11 +904,11 @@ async function leaseExpiry(pool: Pool, jobId: number): Promise<Date> {
 
 class FakeScheduler {
   private sequence = 0;
-  private readonly tasks = new Map<number, () => void | Promise<void>>();
+  private readonly tasks = new Map<number, { callback: () => void | Promise<void>; milliseconds: number }>();
 
-  readonly setTimeout = (callback: () => void | Promise<void>, _milliseconds: number): number => {
+  readonly setTimeout = (callback: () => void | Promise<void>, milliseconds: number): number => {
     const id = ++this.sequence;
-    this.tasks.set(id, callback);
+    this.tasks.set(id, { callback, milliseconds });
     return id;
   };
 
@@ -732,9 +921,32 @@ class FakeScheduler {
   }
 
   async runNext(): Promise<void> {
-    const next = this.tasks.entries().next().value as [number, () => void | Promise<void>] | undefined;
+    const next = this.tasks.entries().next().value as [number, { callback: () => void | Promise<void> }] | undefined;
     if (!next) throw new Error('No scheduled task');
     this.tasks.delete(next[0]);
-    await next[1]();
+    await next[1].callback();
   }
+
+  countByDelay(milliseconds: number): number {
+    return [...this.tasks.values()].filter((task) => task.milliseconds === milliseconds).length;
+  }
+
+  async runByDelay(milliseconds: number): Promise<void> {
+    const next = [...this.tasks.entries()].find(([, task]) => task.milliseconds === milliseconds);
+    if (!next) throw new Error(`No scheduled task for ${milliseconds}ms`);
+    this.tasks.delete(next[0]);
+    await next[1].callback();
+  }
+}
+
+async function flushTasks(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+async function waitFor(predicate: () => Promise<boolean>): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (await predicate()) return;
+    await flushTasks();
+  }
+  throw new Error('Condition did not become true');
 }

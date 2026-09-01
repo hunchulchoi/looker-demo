@@ -94,6 +94,34 @@ describeWithDatabase('admin reprocessing routes', () => {
     }
   });
 
+  it('quiesces the reprocessing service before closing runtime resources', async () => {
+    const order: string[] = [];
+    const service = new ReprocessingService({
+      pool,
+      sourceSystem: 'mock',
+      ingestion: { ingest: async () => emptyResult() },
+    });
+    const stop = service.stop.bind(service);
+    service.stop = async () => {
+      order.push('service');
+      await stop();
+    };
+    const wired = buildServer({
+      enableGeneration: false,
+      onClose: async () => { order.push('resources'); },
+      admin: {
+        service,
+        adminPasswordHash: await hashAdminPassword('server-secret', 'shutdown-salt'),
+        secureCookies: false,
+      },
+    });
+
+    await wired.ready();
+    await wired.close();
+
+    expect(order).toEqual(['service', 'resources']);
+  });
+
   it('rejects unauthenticated API access and an invalid login', async () => {
     const unauthenticated = await app.inject({ method: 'GET', url: '/admin/api/reprocessing' });
     expect(unauthenticated.statusCode).toBe(401);
