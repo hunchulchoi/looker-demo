@@ -12,7 +12,8 @@ import {
   ReprocessingService,
   ReprocessingStateError,
 } from '../reprocessing/service.js';
-import { AdminAuth } from './auth.js';
+import { AdminAuth, AdminLoginLimiter } from './auth.js';
+import { parseAdminDateTime } from './datetime.js';
 
 export interface AdminRouteOptions {
   service: ReprocessingService;
@@ -20,6 +21,7 @@ export interface AdminRouteOptions {
   clock?: () => Date;
   runInBackground?: boolean;
   secureCookies?: boolean;
+  loginLimiter?: AdminLoginLimiter;
 }
 
 type AuthenticatedRequest = FastifyRequest & { adminActor?: string };
@@ -43,13 +45,16 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
     clock: options.clock,
     secureCookies: options.secureCookies,
   });
-  let worker = Promise.resolve();
+  const loginLimiter = options.loginLimiter ?? new AdminLoginLimiter({ clock: options.clock });
   const enqueue = (): void => {
     if (options.runInBackground === false) return;
-    worker = worker.then(() => options.service.runUntilIdle()).catch((error: unknown) => {
+    void options.service.enqueue().catch((error: unknown) => {
       app.log.error({ event: 'reprocessing_worker_failed', errorType: error instanceof Error ? error.name : 'UnknownError' });
     });
   };
+  if (options.runInBackground !== false) {
+    app.addHook('onListen', async () => options.service.start());
+  }
 
   app.get('/admin', async (_request, reply) => reply
     .header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
@@ -67,13 +72,22 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
     .send(stylesheet));
 
   app.post('/admin/login', async (request, reply) => {
+    const limit = loginLimiter.begin(request.ip);
+    if (!limit.allowed) {
+      return reply.header('Retry-After', String(limit.retryAfterSeconds)).code(429).send({
+        code: 'LOGIN_RATE_LIMITED',
+        message: '로그인 시도가 제한되었습니다. 잠시 후 다시 시도해 주세요.',
+      });
+    }
     const parsed = loginBody.safeParse(request.body);
-    if (!parsed.success || !auth.authenticate(parsed.data.password)) {
+    if (!parsed.success || !await auth.authenticate(parsed.data.password)) {
+      loginLimiter.recordFailure(request.ip);
       return reply.code(401).send({
         code: 'INVALID_CREDENTIALS',
         message: '관리자 비밀번호가 올바르지 않습니다.',
       });
     }
+    loginLimiter.recordSuccess(request.ip);
     const session = auth.createSession('admin');
     return reply.header('Set-Cookie', session.cookie).send({ actor: session.actor });
   });
@@ -95,10 +109,14 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
   app.post('/admin/api/reprocessing', { preHandler: requireAdmin }, async (request: AuthenticatedRequest, reply) => {
     const parsed = createBody.safeParse(request.body);
     if (!parsed.success) {
+      await auditCreateRejection(options.service, request, 'INVALID_REQUEST', request.body);
       return reply.code(400).send({ code: 'INVALID_REQUEST', message: '입력값을 확인해 주세요.' });
     }
     const dates = validateDateRange(parsed.data.from, parsed.data.to, options.clock?.() ?? new Date());
-    if (!dates.ok) return reply.code(400).send({ code: dates.code, message: dates.message });
+    if (!dates.ok) {
+      await auditCreateRejection(options.service, request, dates.code, parsed.data);
+      return reply.code(400).send({ code: dates.code, message: dates.message });
+    }
     try {
       const jobs = await options.service.createJobs({
         type: parsed.data.type,
@@ -115,10 +133,24 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
   });
 
   app.get('/admin/api/reprocessing', { preHandler: requireAdmin }, async (request: AuthenticatedRequest, reply) => {
-    const query = z.object({ limit: z.coerce.number().int().positive().max(500).optional() })
+    const query = z.object({
+      limit: z.coerce.number().int().positive().max(100).optional(),
+      offset: z.coerce.number().int().nonnegative().optional(),
+      cursor: z.coerce.number().int().positive().optional(),
+    }).strict()
       .safeParse(request.query);
-    if (!query.success) return reply.code(400).send({ code: 'INVALID_REQUEST', message: '조회 조건을 확인해 주세요.' });
-    return { jobs: await options.service.list(query.data.limit) };
+    if (!query.success || (query.data.cursor !== undefined && (query.data.offset ?? 0) > 0)) {
+      return reply.code(400).send({ code: 'INVALID_REQUEST', message: '조회 조건을 확인해 주세요.' });
+    }
+    const page = await options.service.listPage(query.data);
+    return {
+      jobs: page.jobs,
+      activeJobs: page.activeJobs,
+      page: {
+        limit: page.limit, offset: page.offset, total: page.total,
+        hasMore: page.hasMore, nextCursor: page.nextCursor,
+      },
+    };
   });
 
   app.get('/admin/api/reprocessing/:id', { preHandler: requireAdmin }, async (request: AuthenticatedRequest, reply) => {
@@ -137,7 +169,13 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
 
   app.post('/admin/api/reprocessing/:id/cancel', { preHandler: requireAdmin }, async (request: AuthenticatedRequest, reply) => {
     const params = jobParams.safeParse(request.params);
-    if (!params.success) return reply.code(400).send({ code: 'INVALID_JOB_ID', message: '작업 ID가 올바르지 않습니다.' });
+    if (!params.success) {
+      await options.service.auditAttempt({
+        actor: request.adminActor!, action: 'REPROCESSING_CANCEL', requestIp: request.ip,
+        result: 'REJECTED', details: { code: 'INVALID_JOB_ID' },
+      });
+      return reply.code(400).send({ code: 'INVALID_JOB_ID', message: '작업 ID가 올바르지 않습니다.' });
+    }
     try {
       await options.service.cancel(params.data.id, request.adminActor!, request.ip);
       return reply.code(202).send({ job: await options.service.get(params.data.id) });
@@ -148,7 +186,13 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
 
   app.post('/admin/api/reprocessing/:id/retry', { preHandler: requireAdmin }, async (request: AuthenticatedRequest, reply) => {
     const params = jobParams.safeParse(request.params);
-    if (!params.success) return reply.code(400).send({ code: 'INVALID_JOB_ID', message: '작업 ID가 올바르지 않습니다.' });
+    if (!params.success) {
+      await options.service.auditAttempt({
+        actor: request.adminActor!, action: 'REPROCESSING_RETRY', requestIp: request.ip,
+        result: 'REJECTED', details: { code: 'INVALID_JOB_ID' },
+      });
+      return reply.code(400).send({ code: 'INVALID_JOB_ID', message: '작업 ID가 올바르지 않습니다.' });
+    }
     try {
       const job = await options.service.retry(params.data.id, request.adminActor!, request.ip);
       enqueue();
@@ -159,23 +203,43 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
   });
 }
 
+async function auditCreateRejection(
+  service: ReprocessingService,
+  request: AuthenticatedRequest,
+  code: string,
+  body: unknown,
+): Promise<void> {
+  const value = typeof body === 'object' && body !== null ? body as Record<string, unknown> : {};
+  const from = typeof value.from === 'string' ? parseAdminDateTime(value.from) : undefined;
+  const to = typeof value.to === 'string' ? parseAdminDateTime(value.to) : undefined;
+  const storeId = typeof value.storeId === 'string' && STORES.some((store) => store.id === value.storeId)
+    ? value.storeId
+    : undefined;
+  await service.auditAttempt({
+    actor: request.adminActor!, action: 'REPROCESSING_CREATE', from, to, storeId,
+    requestIp: request.ip, result: 'REJECTED', details: { code },
+  });
+}
+
 type DateValidation =
   | { ok: true; from: string; to: string }
   | { ok: false; code: string; message: string };
 
 function validateDateRange(fromValue: string, toValue: string, now: Date): DateValidation {
-  const from = new Date(fromValue);
-  const to = new Date(toValue);
-  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+  const fromValueUtc = parseAdminDateTime(fromValue);
+  const toValueUtc = parseAdminDateTime(toValue);
+  if (!fromValueUtc || !toValueUtc) {
     return { ok: false, code: 'INVALID_DATE', message: '유효한 시작·종료 일시를 입력해 주세요.' };
   }
+  const from = new Date(fromValueUtc);
+  const to = new Date(toValueUtc);
   if (from > to) {
     return { ok: false, code: 'INVALID_DATE_RANGE', message: '수집 시작 일시는 종료 일시보다 늦을 수 없습니다.' };
   }
   if (to > now) {
     return { ok: false, code: 'FUTURE_END_DATE', message: '수집 종료 일시는 현재 시각보다 미래일 수 없습니다.' };
   }
-  return { ok: true, from: from.toISOString(), to: to.toISOString() };
+  return { ok: true, from: fromValueUtc, to: toValueUtc };
 }
 
 function sendServiceError(reply: FastifyReply, error: unknown): FastifyReply {

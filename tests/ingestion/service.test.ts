@@ -115,20 +115,23 @@ describe('incremental ingestion service', () => {
       retry: { sleep: async () => undefined },
     });
     const committed: Array<{ received: number; inserted: number }> = [];
+    const pages: Array<{ hasMore: boolean; checkpointAt?: string }> = [];
 
     const result = await service.ingest({
       type: 'sales',
       from: '2026-09-01T00:00:00Z',
       to: '2026-09-01T02:00:00Z',
       mode: 'manual',
-      onPageCommitted: async (totals) => {
+      onPageCommitted: async (totals, page) => {
         committed.push({ received: totals.received, inserted: totals.inserted });
+        pages.push(page);
       },
       shouldContinue: async () => false,
     });
 
     expect(result).toMatchObject({ received: 1, inserted: 1, failed: 0 });
     expect(committed).toEqual([{ received: 1, inserted: 1 }]);
+    expect(pages).toEqual([{ hasMore: true, checkpointAt: '2026-09-01T00:30:00.000Z' }]);
     expect(adapter.queries).toHaveLength(1);
   });
 

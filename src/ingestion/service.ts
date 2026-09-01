@@ -19,11 +19,16 @@ export interface IngestionRequest {
   storeId?: string;
   mode: 'automatic' | 'manual';
   reprocessingJobId?: number;
-  onPageCommitted?: (totals: IngestionResult) => Promise<void>;
+  onPageCommitted?: (totals: IngestionResult, page: IngestionPageProgress) => Promise<void>;
   shouldContinue?: () => Promise<boolean>;
 }
 
 export type IngestionResult = IngestionRunResult;
+
+export interface IngestionPageProgress {
+  hasMore: boolean;
+  checkpointAt?: string;
+}
 
 export interface IngestionServiceOptions {
   adapter: SourceAdapter;
@@ -82,11 +87,14 @@ export class IngestionService {
       const query: SourceQuery = { from, to: request.to, storeId: request.storeId, cursor };
       try {
         const fetched = await retry(() => this.options.adapter.fetchPage(request.type, query), this.options.retry);
-        const pageResult = await this.options.repository.withPageTransaction((page) =>
+        const committed = await this.options.repository.withPageTransaction((page) =>
           this.persistPage(page, runId, request.type, fetched.value.items, fetched.value.nextCursor),
         );
-        add(result, pageResult);
-        await request.onPageCommitted?.({ ...result });
+        add(result, committed.result);
+        await request.onPageCommitted?.({ ...result }, {
+          hasMore: fetched.value.nextCursor !== null,
+          checkpointAt: committed.checkpointAt,
+        });
         cursor = fetched.value.nextCursor ?? undefined;
         if (!cursor) break;
         if (request.shouldContinue && !await request.shouldContinue()) break;
@@ -129,7 +137,7 @@ export class IngestionService {
     type: SourceDataType,
     records: SourceRecord<unknown>[],
     nextCursor: string | null,
-  ): Promise<IngestionResult> {
+  ): Promise<{ result: IngestionResult; checkpointAt?: string }> {
     const result: IngestionResult = { received: records.length, inserted: 0, updated: 0, unchanged: 0, quarantined: 0, failed: 0 };
     let checkpointAt: string | undefined;
     for (const record of records) {
@@ -164,7 +172,7 @@ export class IngestionService {
     if (checkpointAt) {
       await page.updateCheckpoint(this.options.sourceSystem, type, checkpointAt, nextCursor);
     }
-    return result;
+    return { result, checkpointAt };
   }
 }
 

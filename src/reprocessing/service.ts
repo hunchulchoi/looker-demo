@@ -1,10 +1,11 @@
 import type { Pool, PoolClient } from 'pg';
 
-import type { IngestionRequest, IngestionResult } from '../ingestion/service.js';
+import type { IngestionPageProgress, IngestionRequest, IngestionResult } from '../ingestion/service.js';
 import type { SourceDataType } from '../domain/types.js';
 
 const MAX_JOB_MILLISECONDS = 31 * 24 * 60 * 60 * 1_000;
-const ACTIVE_STATUSES = ['PENDING', 'RUNNING'] as const;
+const ACTIVE_STATUSES = ['PENDING', 'RUNNING', 'CANCEL_REQUESTED'] as const;
+const EXECUTING_STATUSES = ['RUNNING', 'CANCEL_REQUESTED'] as const;
 const RETRYABLE_STATUSES = ['FAILED', 'PARTIAL', 'CANCELLED'] as const;
 
 export type ReprocessingStatus =
@@ -47,9 +48,19 @@ export interface ReprocessingJob {
   progress: number | null;
 }
 
+export interface ReprocessingPage {
+  jobs: ReprocessingJob[];
+  activeJobs: ReprocessingJob[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  nextCursor: number | null;
+}
+
 export interface ReprocessingIngestionRequest extends IngestionRequest {
   reprocessingJobId: number;
-  onPageCommitted: (result: IngestionResult) => Promise<void>;
+  onPageCommitted: (result: IngestionResult, page?: IngestionPageProgress) => Promise<void>;
   shouldContinue: () => Promise<boolean>;
 }
 
@@ -61,6 +72,8 @@ interface ReprocessingServiceOptions {
   pool: Pool;
   ingestion: ReprocessingIngestion;
   sourceSystem: string;
+  workerId?: string;
+  leaseMs?: number;
 }
 
 interface JobRow {
@@ -83,6 +96,10 @@ interface JobRow {
   quarantined_count: number;
   failed_count: number;
   error_message: string | null;
+  worker_id: string | null;
+  lease_expires_at: Date | null;
+  processed_pages: number;
+  progress_percent: number;
 }
 
 export class ReprocessingConflictError extends Error {
@@ -116,10 +133,62 @@ export class ReprocessingStateError extends Error {
 }
 
 export class ReprocessingService {
-  constructor(private readonly options: ReprocessingServiceOptions) {}
+  private readonly workerId: string;
+  private readonly leaseMs: number;
+  private startupPromise?: Promise<void>;
+  private drainPromise?: Promise<void>;
+  private drainRequested = false;
+
+  constructor(private readonly options: ReprocessingServiceOptions) {
+    this.workerId = options.workerId ?? `worker-${process.pid}-${Math.random().toString(36).slice(2)}`;
+    this.leaseMs = options.leaseMs ?? 15 * 60_000;
+  }
+
+  async auditAttempt(input: {
+    actor: string;
+    action: 'REPROCESSING_CREATE' | 'REPROCESSING_CANCEL' | 'REPROCESSING_RETRY';
+    from?: string;
+    to?: string;
+    storeId?: string;
+    requestIp?: string;
+    result: string;
+    details?: Record<string, unknown>;
+  }): Promise<void> {
+    await recordAudit(this.options.pool, { ...input, details: input.details ?? {} });
+  }
+
+  start(): Promise<void> {
+    if (!this.startupPromise) {
+      this.startupPromise = this.recoverStaleJobs().then(() => this.enqueue());
+    }
+    return this.startupPromise;
+  }
+
+  enqueue(): Promise<void> {
+    this.drainRequested = true;
+    if (!this.drainPromise) {
+      this.drainPromise = (async () => {
+        do {
+          this.drainRequested = false;
+          await this.runUntilIdle();
+        } while (this.drainRequested);
+      })().finally(() => { this.drainPromise = undefined; });
+    }
+    return this.drainPromise;
+  }
 
   async createJobs(request: ReprocessingRequest, actor: string): Promise<ReprocessingJob[]> {
-    const ranges = splitRange(request.from, request.to);
+    let ranges: Array<{ from: string; to: string }>;
+    try {
+      ranges = splitRange(request.from, request.to);
+    } catch (error) {
+      await recordAudit(this.options.pool, {
+        actor, action: 'REPROCESSING_CREATE', from: auditTimestamp(request.from), to: auditTimestamp(request.to),
+        storeId: request.storeId, requestIp: request.requestIp, result: 'REJECTED',
+        details: { dataType: request.type, code: 'INVALID_DATE_RANGE' },
+      });
+      throw error;
+    }
     const types: SourceDataType[] = request.type === 'all'
       ? ['sales', 'production', 'discounts']
       : [request.type];
@@ -159,18 +228,12 @@ export class ReprocessingService {
       return jobs;
     } catch (error) {
       await client.query('rollback');
-      if (error instanceof ReprocessingConflictError) {
-        await recordAudit(this.options.pool, {
-          actor,
-          action: 'REPROCESSING_CREATE',
-          from: request.from,
-          to: request.to,
-          storeId: request.storeId,
-          requestIp: request.requestIp,
-          result: 'CONFLICT',
-          details: { dataType: request.type },
-        });
-      }
+      await recordAudit(this.options.pool, {
+        actor, action: 'REPROCESSING_CREATE', from: request.from, to: request.to,
+        storeId: request.storeId, requestIp: request.requestIp,
+        result: error instanceof ReprocessingConflictError ? 'CONFLICT' : 'ERROR',
+        details: { dataType: request.type, code: errorCode(error) },
+      });
       throw error;
     } finally {
       client.release();
@@ -201,36 +264,28 @@ export class ReprocessingService {
         storeId: claimed.storeId ?? undefined,
         mode: 'manual',
         reprocessingJobId: claimed.id,
-        onPageCommitted: async (counts) => this.updateCounters(claimed.id, counts),
+        onPageCommitted: async (counts, page) => this.updateCounters(claimed, counts, page),
         shouldContinue: async () => (await this.statusOf(claimed.id)) !== 'CANCEL_REQUESTED',
       });
-      const currentStatus = await this.statusOf(claimed.id);
-      if (currentStatus === 'CANCEL_REQUESTED') {
-        await this.finish(claimed.id, 'CANCELLED', result);
-        return;
-      }
       const processed = result.inserted + result.updated + result.unchanged + result.quarantined;
       const status: ReprocessingStatus = result.failed > 0
         ? (processed > 0 ? 'PARTIAL' : 'FAILED')
         : result.quarantined > 0 ? 'PARTIAL' : 'SUCCEEDED';
       await this.finish(claimed.id, status, result);
     } catch (error) {
-      await this.options.pool.query(`
-        update reprocessing_jobs
-        set status = 'FAILED', completed_at = now(), failed_count = greatest(failed_count, 1),
-          error_message = $2
-        where id = $1
-      `, [claimed.id, safeErrorMessage(error)]);
+      await this.finishFailure(claimed.id, error);
     }
   }
 
   async cancel(jobId: number, actor: string, requestIp?: string): Promise<void> {
     const client = await this.options.pool.connect();
+    let auditTarget: JobRow | undefined;
     try {
       await client.query('begin');
       const result = await client.query<JobRow>('select * from reprocessing_jobs where id = $1 for update', [jobId]);
       const row = result.rows[0];
       if (!row) throw new ReprocessingNotFoundError(jobId);
+      auditTarget = row;
       if (row.status !== 'PENDING' && row.status !== 'RUNNING' && row.status !== 'CANCEL_REQUESTED') {
         throw new ReprocessingStateError(`Job ${jobId} cannot be cancelled from ${row.status}`);
       }
@@ -254,6 +309,15 @@ export class ReprocessingService {
       await client.query('commit');
     } catch (error) {
       await client.query('rollback');
+      await recordAudit(this.options.pool, {
+        actor, action: 'REPROCESSING_CANCEL',
+        from: auditTarget?.requested_from.toISOString(),
+        to: auditTarget?.requested_to.toISOString(),
+        storeId: auditTarget?.store_id ?? undefined, requestIp,
+        result: error instanceof ReprocessingNotFoundError ? 'NOT_FOUND'
+          : error instanceof ReprocessingStateError ? 'REJECTED' : 'ERROR',
+        details: { jobId, code: errorCode(error) },
+      });
       throw error;
     } finally {
       client.release();
@@ -305,18 +369,16 @@ export class ReprocessingService {
       return retried;
     } catch (error) {
       await client.query('rollback');
-      if (auditTarget && (error instanceof ReprocessingConflictError || error instanceof ReprocessingStateError)) {
-        await recordAudit(this.options.pool, {
-          actor,
-          action: 'REPROCESSING_RETRY',
-          from: auditTarget.requested_from.toISOString(),
-          to: auditTarget.requested_to.toISOString(),
-          storeId: auditTarget.store_id ?? undefined,
-          requestIp,
-          result: error instanceof ReprocessingConflictError ? 'CONFLICT' : 'REJECTED',
-          details: { sourceJobId: jobId, code: error.code },
-        });
-      }
+      await recordAudit(this.options.pool, {
+        actor, action: 'REPROCESSING_RETRY',
+        from: auditTarget?.requested_from.toISOString(),
+        to: auditTarget?.requested_to.toISOString(),
+        storeId: auditTarget?.store_id ?? undefined, requestIp,
+        result: error instanceof ReprocessingConflictError ? 'CONFLICT'
+          : error instanceof ReprocessingNotFoundError ? 'NOT_FOUND'
+            : error instanceof ReprocessingStateError ? 'REJECTED' : 'ERROR',
+        details: { sourceJobId: jobId, code: errorCode(error) },
+      });
       throw error;
     } finally {
       client.release();
@@ -324,10 +386,38 @@ export class ReprocessingService {
   }
 
   async list(limit = 100): Promise<ReprocessingJob[]> {
-    const result = await this.options.pool.query<JobRow>(`
-      select * from reprocessing_jobs order by created_at desc, id desc limit $1
-    `, [Math.max(1, Math.min(500, limit))]);
-    return result.rows.map(toJob);
+    return (await this.listPage({ limit })).jobs;
+  }
+
+  async listPage(input: { limit?: number; offset?: number; cursor?: number } = {}): Promise<ReprocessingPage> {
+    const limit = Math.max(1, Math.min(100, input.limit ?? 25));
+    const offset = input.cursor === undefined ? Math.max(0, input.offset ?? 0) : 0;
+    const cursor = input.cursor ?? null;
+    const [history, active, count] = await Promise.all([
+      this.options.pool.query<JobRow>(`
+        select * from reprocessing_jobs
+        where ($1::bigint is null or id < $1)
+        order by id desc
+        limit $2 offset $3
+      `, [cursor, limit + 1, offset]),
+      this.options.pool.query<JobRow>(`
+        select * from reprocessing_jobs
+        where status = any($1::text[])
+        order by id desc
+      `, [ACTIVE_STATUSES]),
+      this.options.pool.query<{ total: string }>('select count(*)::text as total from reprocessing_jobs'),
+    ]);
+    const hasMore = history.rows.length > limit;
+    const rows = history.rows.slice(0, limit);
+    return {
+      jobs: rows.map(toJob),
+      activeJobs: active.rows.map(toJob),
+      total: Number(count.rows[0]?.total ?? 0),
+      limit,
+      offset,
+      hasMore,
+      nextCursor: hasMore && rows.length > 0 ? Number(rows[rows.length - 1].id) : null,
+    };
   }
 
   async get(jobId: number): Promise<ReprocessingJob> {
@@ -339,22 +429,25 @@ export class ReprocessingService {
   async errors(jobId: number): Promise<Array<Record<string, unknown>>> {
     await this.get(jobId);
     const result = await this.options.pool.query(`
-      select 'failure' as kind, failure.error_class as code, failure.error_message as message,
-        null::text as source_record_id, null::jsonb as payload, failure.created_at
+      select 'failure' as kind, null::jsonb as payload, failure.created_at
       from ingestion_failures failure
       join ingestion_runs run on run.id = failure.ingestion_run_id
       where run.reprocessing_job_id = $1
       union all
-      select 'quarantine' as kind, 'SCHEMA_VALIDATION_FAILED' as code, quarantine.reason as message,
-        quarantine.source_record_id, quarantine.payload, quarantine.created_at
+      select 'quarantine' as kind, quarantine.payload, quarantine.created_at
       from quarantined_records quarantine
       join ingestion_runs run on run.id = quarantine.ingestion_run_id
       where run.reprocessing_job_id = $1
       order by created_at desc
     `, [jobId]);
     return result.rows.map((row) => ({
-      ...row,
-      payload: maskSensitivePayload(row.payload),
+      kind: row.kind,
+      code: row.kind === 'quarantine' ? 'SCHEMA_VALIDATION_FAILED' : 'SOURCE_REQUEST_FAILED',
+      message: row.kind === 'quarantine'
+        ? '원본 레코드가 스키마 검증을 통과하지 못했습니다.'
+        : '원천 시스템 호출 중 오류가 발생했습니다.',
+      payload: allowlistedPayload(row.payload),
+      createdAt: row.created_at,
     }));
   }
 
@@ -374,14 +467,15 @@ export class ReprocessingService {
       }
       const pending = result.rows[0];
       await lockTarget(client, pending.source_system, pending.data_type, pending.store_id ?? undefined);
-      if (await overlapsRunningJob(client, pending)) {
+      if (await overlapsExecutingJob(client, pending)) {
         await client.query('commit');
         return undefined;
       }
       const claimed = await client.query<JobRow>(`
-        update reprocessing_jobs set status = 'RUNNING', started_at = now()
+        update reprocessing_jobs set status = 'RUNNING', started_at = now(), worker_id = $2,
+          lease_expires_at = now() + ($3::int * interval '1 millisecond')
         where id = $1 returning *
-      `, [result.rows[0].id]);
+      `, [result.rows[0].id, this.workerId, this.leaseMs]);
       await client.query('commit');
       return toJob(claimed.rows[0]);
     } catch (error) {
@@ -392,14 +486,23 @@ export class ReprocessingService {
     }
   }
 
-  private async updateCounters(jobId: number, result: IngestionResult): Promise<void> {
+  private async updateCounters(
+    job: ReprocessingJob,
+    result: IngestionResult,
+    page?: IngestionPageProgress,
+  ): Promise<void> {
+    const progress = page ? progressForPage(job.from, job.to, page) : undefined;
     await this.options.pool.query(`
       update reprocessing_jobs set
         received_count = $2, inserted_count = $3, updated_count = $4,
-        unchanged_count = $5, quarantined_count = $6, failed_count = $7
-      where id = $1 and status in ('RUNNING', 'CANCEL_REQUESTED')
-    `, [jobId, result.received, result.inserted, result.updated,
-      result.unchanged, result.quarantined, result.failed]);
+        unchanged_count = $5, quarantined_count = $6, failed_count = $7,
+        processed_pages = processed_pages + 1,
+        progress_percent = greatest(progress_percent, coalesce($8, progress_percent)),
+        lease_expires_at = now() + ($10::int * interval '1 millisecond')
+      where id = $1 and worker_id = $9 and status = any($11::text[])
+    `, [job.id, result.received, result.inserted, result.updated,
+      result.unchanged, result.quarantined, result.failed, progress ?? null,
+      this.workerId, this.leaseMs, EXECUTING_STATUSES]);
   }
 
   private async statusOf(jobId: number): Promise<ReprocessingStatus> {
@@ -412,13 +515,86 @@ export class ReprocessingService {
   }
 
   private async finish(jobId: number, status: ReprocessingStatus, result: IngestionResult): Promise<void> {
-    await this.options.pool.query(`
-      update reprocessing_jobs set status = $2, completed_at = now(),
+    const final = await this.options.pool.query<{ status: ReprocessingStatus }>(`
+      update reprocessing_jobs set
+        status = case when status = 'CANCEL_REQUESTED' then 'CANCELLED' else $2 end,
+        completed_at = now(), worker_id = null, lease_expires_at = null,
         received_count = $3, inserted_count = $4, updated_count = $5,
-        unchanged_count = $6, quarantined_count = $7, failed_count = $8
-      where id = $1
+        unchanged_count = $6, quarantined_count = $7, failed_count = $8,
+        progress_percent = case
+          when status = 'CANCEL_REQUESTED' then progress_percent
+          when $2 in ('SUCCEEDED', 'PARTIAL') and $8 = 0 then 100
+          else progress_percent end
+      where id = $1 and worker_id = $9 and status = any($10::text[])
+      returning status
     `, [jobId, status, result.received, result.inserted, result.updated,
-      result.unchanged, result.quarantined, result.failed]);
+      result.unchanged, result.quarantined, result.failed, this.workerId, EXECUTING_STATUSES]);
+    if (final.rows[0]?.status === 'CANCELLED') await this.finalizeCancelAudit(jobId);
+  }
+
+  private async finishFailure(jobId: number, error: unknown): Promise<void> {
+    const final = await this.options.pool.query<{ status: ReprocessingStatus }>(`
+      update reprocessing_jobs set
+        status = case when status = 'CANCEL_REQUESTED' then 'CANCELLED' else 'FAILED' end,
+        completed_at = now(), worker_id = null, lease_expires_at = null,
+        failed_count = greatest(failed_count, 1),
+        error_message = case when status = 'CANCEL_REQUESTED' then error_message else $2 end
+      where id = $1 and worker_id = $3 and status = any($4::text[])
+      returning status
+    `, [jobId, safeErrorMessage(error), this.workerId, EXECUTING_STATUSES]);
+    if (final.rows[0]?.status === 'CANCELLED') await this.finalizeCancelAudit(jobId);
+  }
+
+  private async finalizeCancelAudit(jobId: number): Promise<void> {
+    await this.options.pool.query(`
+      update audit_logs set result = 'CANCELLED'
+      where action = 'REPROCESSING_CANCEL' and details ->> 'jobId' = $1
+        and result = 'CANCEL_REQUESTED'
+    `, [String(jobId)]);
+  }
+
+  private async recoverStaleJobs(): Promise<void> {
+    const client = await this.options.pool.connect();
+    try {
+      await client.query('begin');
+      const stale = await client.query<JobRow>(`
+        select * from reprocessing_jobs
+        where status in ('RUNNING', 'CANCEL_REQUESTED')
+          and (lease_expires_at is null or lease_expires_at <= now())
+        order by id for update
+      `);
+      for (const row of stale.rows) {
+        const recoveryResult = row.status === 'CANCEL_REQUESTED'
+          ? 'CANCELLED_STALE_REQUEST'
+          : 'REQUEUED_STALE_RUNNING';
+        await client.query(`
+          update reprocessing_jobs set
+            status = $2, started_at = case when $2 = 'PENDING' then null else started_at end,
+            completed_at = case when $2 = 'CANCELLED' then now() else null end,
+            worker_id = null, lease_expires_at = null
+          where id = $1
+        `, [row.id, row.status === 'CANCEL_REQUESTED' ? 'CANCELLED' : 'PENDING']);
+        if (row.status === 'CANCEL_REQUESTED') {
+          await client.query(`
+            update audit_logs set result = 'CANCELLED'
+            where action = 'REPROCESSING_CANCEL' and details ->> 'jobId' = $1
+              and result = 'CANCEL_REQUESTED'
+          `, [row.id]);
+        }
+        await recordAudit(client, {
+          actor: 'system', action: 'REPROCESSING_RECOVERY',
+          from: row.requested_from.toISOString(), to: row.requested_to.toISOString(),
+          storeId: row.store_id ?? undefined, result: recoveryResult,
+          details: { jobId: Number(row.id), previousWorkerId: row.worker_id },
+        });
+      }
+      await client.query('commit');
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }
 
@@ -468,23 +644,23 @@ async function overlapsActiveJob(
   return result.rowCount !== null && result.rowCount > 0;
 }
 
-async function overlapsRunningJob(db: PoolClient, pending: JobRow): Promise<boolean> {
+async function overlapsExecutingJob(db: PoolClient, pending: JobRow): Promise<boolean> {
   const result = await db.query(`
     select 1 from reprocessing_jobs
-    where id <> $1 and source_system = $2 and data_type = $3 and status = 'RUNNING'
+    where id <> $1 and source_system = $2 and data_type = $3 and status = any($7::text[])
       and ($4::text is null or store_id is null or store_id = $4)
       and requested_from <= $6 and requested_to >= $5
     limit 1
   `, [pending.id, pending.source_system, pending.data_type, pending.store_id,
-    pending.requested_from, pending.requested_to]);
+    pending.requested_from, pending.requested_to, EXECUTING_STATUSES]);
   return result.rowCount !== null && result.rowCount > 0;
 }
 
 interface AuditInput {
   actor: string;
   action: string;
-  from: string;
-  to: string;
+  from?: string;
+  to?: string;
   storeId?: string;
   requestIp?: string;
   result: string;
@@ -496,12 +672,11 @@ async function recordAudit(db: Pick<Pool, 'query'> | Pick<PoolClient, 'query'>, 
     insert into audit_logs (
       actor, action, target_from, target_to, store_id, request_ip, result, details
     ) values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
-  `, [input.actor, input.action, input.from, input.to, input.storeId ?? null,
+  `, [input.actor, input.action, input.from ?? null, input.to ?? null, input.storeId ?? null,
     input.requestIp ?? null, input.result, JSON.stringify(input.details)]);
 }
 
 function toJob(row: JobRow): ReprocessingJob {
-  const terminal = ['SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCELLED'].includes(row.status);
   return {
     id: Number(row.id),
     type: row.data_type,
@@ -521,9 +696,19 @@ function toJob(row: JobRow): ReprocessingJob {
     unchanged: row.unchanged_count,
     quarantined: row.quarantined_count,
     failed: row.failed_count,
-    errorMessage: row.error_message,
-    progress: terminal ? 100 : row.status === 'PENDING' ? 0 : null,
+    errorMessage: row.error_message ? '재수집 작업 처리 중 오류가 발생했습니다.' : null,
+    progress: row.progress_percent,
   };
+}
+
+function progressForPage(fromValue: string, toValue: string, page: IngestionPageProgress): number {
+  if (!page.hasMore) return 100;
+  if (!page.checkpointAt) return 0;
+  const from = Date.parse(fromValue);
+  const to = Date.parse(toValue);
+  const checkpoint = Date.parse(page.checkpointAt);
+  if (to <= from || Number.isNaN(checkpoint)) return 0;
+  return Math.max(0, Math.min(99, Math.floor(((checkpoint - from) / (to - from)) * 100)));
 }
 
 function safeErrorMessage(error: unknown): string {
@@ -531,13 +716,27 @@ function safeErrorMessage(error: unknown): string {
   return error.message.slice(0, 2_000);
 }
 
-function maskSensitivePayload(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(maskSensitivePayload);
+const SAFE_PAYLOAD_FIELDS = new Set([
+  'status', 'type', 'createdAt', 'updatedAt', 'occurredAt', 'amount', 'grossAmount',
+  'discountAmount', 'netAmount', 'quantity', 'plannedQuantity', 'actualQuantity',
+  'wasteQuantity', 'defectiveQuantity', 'adjustmentKind', 'items', 'payload',
+]);
+
+function allowlistedPayload(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(allowlistedPayload);
   if (typeof value !== 'object' || value === null) return value;
-  return Object.fromEntries(Object.entries(value).map(([key, child]) => [
-    key,
-    /(customer|email|phone|mobile|card|token|secret|password|authorization)/i.test(key)
-      ? '[MASKED]'
-      : maskSensitivePayload(child),
-  ]));
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => SAFE_PAYLOAD_FIELDS.has(key))
+    .map(([key, child]) => [key, allowlistedPayload(child)]));
+}
+
+function errorCode(error: unknown): string {
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : 'INTERNAL_ERROR';
+}
+
+function auditTimestamp(value: string): string | undefined {
+  const timestamp = new Date(value);
+  return Number.isNaN(timestamp.getTime()) ? undefined : timestamp.toISOString();
 }

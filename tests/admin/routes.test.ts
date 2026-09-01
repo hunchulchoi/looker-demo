@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { Pool } from 'pg';
 
-import { hashAdminPassword } from '../../src/admin/auth.js';
+import { AdminLoginLimiter, hashAdminPassword } from '../../src/admin/auth.js';
 import { registerAdminRoutes } from '../../src/admin/routes.js';
 import { runMigrations } from '../../src/db/migrate.js';
 import type { IngestionResult } from '../../src/ingestion/service.js';
@@ -35,7 +35,7 @@ describeWithDatabase('admin reprocessing routes', () => {
     });
     await registerAdminRoutes(app, {
       service,
-      adminPasswordHash: hashAdminPassword('correct horse battery staple', 'test-salt'),
+      adminPasswordHash: await hashAdminPassword('correct horse battery staple', 'test-salt'),
       clock: () => new Date('2026-09-01T12:00:00.000Z'),
       runInBackground: false,
       secureCookies: false,
@@ -49,6 +49,8 @@ describeWithDatabase('admin reprocessing routes', () => {
 
   it('serves the Korean admin console shell', async () => {
     const response = await app.inject({ method: 'GET', url: '/admin' });
+    const script = await app.inject({ method: 'GET', url: '/admin/app.js' });
+    const stylesheet = await app.inject({ method: 'GET', url: '/admin/styles.css' });
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/html');
@@ -56,6 +58,15 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(response.headers['x-content-type-options']).toBe('nosniff');
     expect(response.body).toContain('POS·SCM 파이프라인 관리자 로그인');
     expect(response.body).toContain('재수집 작업 등록');
+    expect(response.body).toContain('history-previous');
+    expect(response.body).toContain('history-next');
+    expect(script.body).toContain("+09:00");
+    expect(script.body).toContain("setAttribute('aria-valuenow'");
+    expect(script.body).toContain('progressBar.style.width');
+    expect(script.body).toContain("'%에서 취소'");
+    expect(script.body).toContain('data.activeJobs');
+    expect(script.body).toContain("'&offset='");
+    expect(stylesheet.body).not.toContain('@keyframes progress-slide');
   });
 
   it('wires the admin console through the application server builder', async () => {
@@ -68,7 +79,7 @@ describeWithDatabase('admin reprocessing routes', () => {
       enableGeneration: false,
       admin: {
         service,
-        adminPasswordHash: hashAdminPassword('server-secret', 'server-salt'),
+        adminPasswordHash: await hashAdminPassword('server-secret', 'server-salt'),
         runInBackground: false,
         secureCookies: false,
       },
@@ -102,6 +113,46 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(response.headers['set-cookie']).toEqual(expect.stringContaining('HttpOnly'));
     expect(response.headers['set-cookie']).toEqual(expect.stringContaining('SameSite=Strict'));
     expect(response.headers['set-cookie']).toEqual(expect.stringContaining('Path=/admin'));
+  });
+
+  it('rate limits repeated login attempts with a deterministic Retry-After', async () => {
+    await app.close();
+    let now = Date.parse('2026-09-01T12:00:00.000Z');
+    const limiter = new AdminLoginLimiter({
+      clock: () => new Date(now),
+      perIpLimit: 5,
+      globalLimit: 50,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 1_000,
+    });
+    app = Fastify();
+    const service = new ReprocessingService({
+      pool,
+      sourceSystem: 'mock',
+      ingestion: { ingest: async () => emptyResult() },
+    });
+    registerAdminRoutes(app, {
+      service,
+      adminPasswordHash: await hashAdminPassword('correct horse battery staple', 'rate-limit-salt'),
+      clock: () => new Date(now),
+      loginLimiter: limiter,
+      runInBackground: false,
+      secureCookies: false,
+    });
+
+    const wrong = await app.inject({ method: 'POST', url: '/admin/login', payload: { password: 'wrong' } });
+    const blocked = await app.inject({
+      method: 'POST', url: '/admin/login', payload: { password: 'correct horse battery staple' },
+    });
+    expect(wrong.statusCode).toBe(401);
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.headers['retry-after']).toBe('1');
+
+    now += 1_000;
+    const recovered = await app.inject({
+      method: 'POST', url: '/admin/login', payload: { password: 'correct horse battery staple' },
+    });
+    expect(recovered.statusCode).toBe(200);
   });
 
   it('creates split jobs with an authenticated session and records actor, IP, range, and result', async () => {
@@ -148,6 +199,35 @@ describeWithDatabase('admin reprocessing routes', () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toMatchObject({ code });
+    const audit = await pool.query(`
+      select actor, action, request_ip::text as request_ip, result, details ->> 'code' as code
+      from audit_logs
+    `);
+    expect(audit.rows).toEqual([{
+      actor: 'admin',
+      action: 'REPROCESSING_CREATE',
+      request_ip: '127.0.0.1/32',
+      result: 'REJECTED',
+      code,
+    }]);
+  });
+
+  it('audits invalid cancel and retry job identifiers', async () => {
+    const cookie = cookieFrom(await login());
+    const cancel = await app.inject({
+      method: 'POST', url: '/admin/api/reprocessing/not-a-number/cancel', headers: { cookie },
+    });
+    const retry = await app.inject({
+      method: 'POST', url: '/admin/api/reprocessing/0/retry', headers: { cookie },
+    });
+
+    expect(cancel.statusCode).toBe(400);
+    expect(retry.statusCode).toBe(400);
+    const audit = await pool.query(`select action, result from audit_logs order by id`);
+    expect(audit.rows).toEqual([
+      { action: 'REPROCESSING_CANCEL', result: 'REJECTED' },
+      { action: 'REPROCESSING_RETRY', result: 'REJECTED' },
+    ]);
   });
 
   it('supports list, detail, cancel, and retry endpoints with action audits', async () => {
@@ -187,6 +267,28 @@ describeWithDatabase('admin reprocessing routes', () => {
       { action: 'REPROCESSING_CANCEL', actor: 'admin', result: 'CANCELLED' },
       { action: 'REPROCESSING_RETRY', actor: 'admin', result: 'ACCEPTED' },
     ]);
+  });
+
+  it('returns offset pagination metadata and active jobs outside the current history page', async () => {
+    await pool.query(`
+      insert into reprocessing_jobs (
+        job_type, data_type, requested_from, requested_to, status, requested_by, completed_at
+      )
+      select 'MANUAL', 'sales', '2026-08-01', '2026-08-02',
+        case when number = 1 then 'PENDING' else 'SUCCEEDED' end,
+        'admin', case when number = 1 then null else now() end
+      from generate_series(1, 30) as number
+    `);
+    const cookie = cookieFrom(await login());
+
+    const response = await app.inject({
+      method: 'GET', url: '/admin/api/reprocessing?limit=5&offset=5', headers: { cookie },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().jobs.map((job: { id: number }) => job.id)).toEqual([25, 24, 23, 22, 21]);
+    expect(response.json().activeJobs.map((job: { id: number }) => job.id)).toEqual([1]);
+    expect(response.json().page).toEqual({ limit: 5, offset: 5, total: 30, hasMore: true, nextCursor: 21 });
   });
 
   async function login() {

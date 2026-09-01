@@ -12,7 +12,7 @@ const databaseUrl = process.env.TEST_DATABASE_URL;
 const describeWithDatabase = databaseUrl ? describe : describe.skip;
 
 type ManualIngestionRequest = IngestionRequest & {
-  onPageCommitted?: (result: IngestionResult) => Promise<void>;
+  onPageCommitted?: (result: IngestionResult, page?: { hasMore: boolean; checkpointAt?: string }) => Promise<void>;
   shouldContinue?: () => Promise<boolean>;
   reprocessingJobId?: number;
 };
@@ -101,6 +101,26 @@ describeWithDatabase('manual reprocessing service', () => {
     }]);
   });
 
+  it('audits a create attempt rejected before persistence by invalid range validation', async () => {
+    const service = new ReprocessingService({
+      pool, sourceSystem: 'mock', ingestion: { ingest: async () => emptyResult() },
+    });
+
+    await expect(service.createJobs({
+      type: 'sales', from: 'not-a-date', to: '2026-08-02T00:00:00.000Z',
+      storeId: 'store-gangnam', requestIp: '192.0.2.10',
+    }, 'operator')).rejects.toBeInstanceOf(RangeError);
+
+    const audit = await pool.query(`
+      select actor, action, store_id, request_ip::text as request_ip, result,
+        details ->> 'code' as code from audit_logs
+    `);
+    expect(audit.rows).toEqual([{
+      actor: 'operator', action: 'REPROCESSING_CREATE', store_id: 'store-gangnam',
+      request_ip: '192.0.2.10/32', result: 'REJECTED', code: 'INVALID_DATE_RANGE',
+    }]);
+  });
+
   it('treats an all-store job as overlapping a specific store job', async () => {
     const service = new ReprocessingService({
       pool,
@@ -119,6 +139,34 @@ describeWithDatabase('manual reprocessing service', () => {
       to: '2026-08-06T00:00:00.000Z',
       storeId: 'store-gangnam',
     }, 'store-admin')).rejects.toBeInstanceOf(ReprocessingConflictError);
+  });
+
+  it('keeps CANCEL_REQUESTED jobs active for creation and worker overlap locks', async () => {
+    let ingestionCalls = 0;
+    const service = new ReprocessingService({
+      pool,
+      sourceSystem: 'mock',
+      ingestion: { ingest: async () => { ingestionCalls += 1; return emptyResult(); } },
+    });
+    const [active] = await service.createJobs({
+      type: 'sales', from: '2026-08-01T00:00:00.000Z', to: '2026-08-10T00:00:00.000Z',
+      storeId: 'store-gangnam',
+    }, 'admin');
+    await pool.query(`update reprocessing_jobs set status = 'CANCEL_REQUESTED' where id = $1`, [active.id]);
+
+    await expect(service.createJobs({
+      type: 'sales', from: '2026-08-05T00:00:00.000Z', to: '2026-08-06T00:00:00.000Z',
+      storeId: 'store-gangnam',
+    }, 'admin')).rejects.toBeInstanceOf(ReprocessingConflictError);
+    await pool.query(`
+      insert into reprocessing_jobs (
+        job_type, data_type, source_system, store_id, requested_from, requested_to, status, requested_by
+      ) values ('MANUAL', 'sales', 'mock', 'store-gangnam',
+        '2026-08-05T00:00:00.000Z', '2026-08-06T00:00:00.000Z', 'PENDING', 'admin')
+    `);
+
+    await service.runNext();
+    expect(ingestionCalls).toBe(0);
   });
 
   it('does not run overlapping queued ranges concurrently across workers', async () => {
@@ -185,6 +233,53 @@ describeWithDatabase('manual reprocessing service', () => {
     expect((await service.list()).map((job) => job.status)).toEqual(['SUCCEEDED', 'SUCCEEDED']);
   });
 
+  it('recovers stale persisted jobs on startup once and audits the safe policy', async () => {
+    let calls = 0;
+    const service = new ReprocessingService({
+      pool,
+      sourceSystem: 'mock',
+      ingestion: { ingest: async () => { calls += 1; return emptyResult(); } },
+    });
+    await pool.query(`
+      insert into reprocessing_jobs (
+        job_type, data_type, requested_from, requested_to, status, requested_by, started_at,
+        worker_id, lease_expires_at
+      ) values
+        ('MANUAL', 'sales', '2026-08-01', '2026-08-02', 'RUNNING', 'admin', now() - interval '1 hour',
+          'dead-worker', now() - interval '30 minutes'),
+        ('MANUAL', 'production', '2026-08-01', '2026-08-02', 'CANCEL_REQUESTED', 'admin', now() - interval '1 hour',
+          'dead-worker', now() - interval '30 minutes'),
+        ('MANUAL', 'discounts', '2026-08-01', '2026-08-02', 'PENDING', 'admin', null, null, null)
+    `);
+    await pool.query(`
+      insert into audit_logs (actor, action, target_from, target_to, result, details)
+      select 'admin', 'REPROCESSING_CANCEL', requested_from, requested_to,
+        'CANCEL_REQUESTED', jsonb_build_object('jobId', id)
+      from reprocessing_jobs where data_type = 'production'
+    `);
+
+    await Promise.all([service.start(), service.start()]);
+
+    expect(calls).toBe(2);
+    const jobs = await pool.query(`select data_type, status from reprocessing_jobs order by id`);
+    expect(jobs.rows).toEqual([
+      { data_type: 'sales', status: 'SUCCEEDED' },
+      { data_type: 'production', status: 'CANCELLED' },
+      { data_type: 'discounts', status: 'SUCCEEDED' },
+    ]);
+    const audits = await pool.query(`
+      select action, result from audit_logs where action = 'REPROCESSING_RECOVERY' order by id
+    `);
+    expect(audits.rows).toEqual([
+      { action: 'REPROCESSING_RECOVERY', result: 'REQUEUED_STALE_RUNNING' },
+      { action: 'REPROCESSING_RECOVERY', result: 'CANCELLED_STALE_REQUEST' },
+    ]);
+    const cancellation = await pool.query(`
+      select result from audit_logs where action = 'REPROCESSING_CANCEL'
+    `);
+    expect(cancellation.rows).toEqual([{ result: 'CANCELLED' }]);
+  });
+
   it('updates counters after each committed page and cancels before the next page', async () => {
     const firstPageCommitted = deferred();
     const allowCancellationCheck = deferred();
@@ -192,7 +287,10 @@ describeWithDatabase('manual reprocessing service', () => {
     const ingestion = {
       ingest: async (request: ManualIngestionRequest): Promise<IngestionResult> => {
         const first = { received: 2, inserted: 1, updated: 1, unchanged: 0, quarantined: 0, failed: 0 };
-        await request.onPageCommitted?.(first);
+        await request.onPageCommitted?.(first, {
+          hasMore: true,
+          checkpointAt: '2026-08-01T12:00:00.000Z',
+        });
         firstPageCommitted.resolve();
         await allowCancellationCheck.promise;
         if (!await request.shouldContinue?.()) return first;
@@ -213,17 +311,22 @@ describeWithDatabase('manual reprocessing service', () => {
     const running = service.runNext();
     await firstPageCommitted.promise;
     await expect(service.get(job.id)).resolves.toMatchObject({
-      status: 'RUNNING', received: 2, inserted: 1, updated: 1,
+      status: 'RUNNING', received: 2, inserted: 1, updated: 1, progress: 50,
     });
     await service.cancel(job.id, 'admin', '127.0.0.1');
     await expect(service.get(job.id)).resolves.toMatchObject({ status: 'CANCEL_REQUESTED' });
+    await service.cancel(job.id, 'admin', '127.0.0.2');
     allowCancellationCheck.resolve();
     await running;
 
     expect(secondPageProcessed).toBe(false);
     await expect(service.get(job.id)).resolves.toMatchObject({
-      status: 'CANCELLED', received: 2, inserted: 1, updated: 1,
+      status: 'CANCELLED', received: 2, inserted: 1, updated: 1, progress: 50,
     });
+    const cancelAudit = await pool.query(`
+      select result from audit_logs where action = 'REPROCESSING_CANCEL' order by id
+    `);
+    expect(cancelAudit.rows).toEqual([{ result: 'CANCELLED' }, { result: 'CANCELLED' }]);
   });
 
   it('retries a failed job as a new pending job and audits the full target', async () => {
@@ -292,6 +395,29 @@ describeWithDatabase('manual reprocessing service', () => {
     })]);
   });
 
+  it('audits cancel and retry attempts rejected by missing or terminal job state', async () => {
+    const service = new ReprocessingService({
+      pool, sourceSystem: 'mock', ingestion: { ingest: async () => emptyResult() },
+    });
+    const completed = await pool.query<{ id: string }>(`
+      insert into reprocessing_jobs (
+        job_type, data_type, requested_from, requested_to, status, requested_by, completed_at
+      ) values ('MANUAL', 'sales', '2026-08-01', '2026-08-02', 'SUCCEEDED', 'admin', now())
+      returning id
+    `);
+
+    await expect(service.cancel(Number(completed.rows[0].id), 'operator', '192.0.2.20'))
+      .rejects.toMatchObject({ code: 'INVALID_REPROCESSING_STATE' });
+    await expect(service.retry(999_999, 'operator', '192.0.2.20'))
+      .rejects.toMatchObject({ code: 'REPROCESSING_JOB_NOT_FOUND' });
+
+    const audits = await pool.query(`select action, result from audit_logs order by id`);
+    expect(audits.rows).toEqual([
+      { action: 'REPROCESSING_CANCEL', result: 'REJECTED' },
+      { action: 'REPROCESSING_RETRY', result: 'NOT_FOUND' },
+    ]);
+  });
+
   it('masks sensitive source fields in error details returned to the console', async () => {
     const service = new ReprocessingService({
       pool,
@@ -317,15 +443,52 @@ describeWithDatabase('manual reprocessing service', () => {
       insert into quarantined_records (
         ingestion_run_id, source_system, data_type, source_record_id, payload, reason
       ) values ($1, 'mock', 'sales', 'bad-sale', $2::jsonb, 'invalid payload')
-    `, [run.rows[0].id, JSON.stringify({ customerEmail: 'person@example.com', nested: { cardToken: 'secret-token' }, amount: 1000 })]);
+    `, [run.rows[0].id, JSON.stringify({
+      customerEmail: 'person@example.com', pan: '4111111111111111', cvv: '123',
+      bankAccount: '100-200-300', residentRegistrationNumber: '900101-1234567',
+      nested: { cardToken: 'secret-token' }, amount: 1000, status: 'invalid',
+    })]);
+    await pool.query(`update reprocessing_jobs set error_message = $2 where id = $1`, [
+      job.rows[0].id,
+      'supplier rejected customer person@example.com account 100-200-300',
+    ]);
 
     const errors = await service.errors(Number(job.rows[0].id));
 
     expect(errors[0].payload).toEqual({
-      customerEmail: '[MASKED]',
-      nested: { cardToken: '[MASKED]' },
       amount: 1000,
+      status: 'invalid',
     });
+    expect(errors[0]).not.toHaveProperty('source_record_id');
+    expect(errors[0].message).toBe('원본 레코드가 스키마 검증을 통과하지 못했습니다.');
+    await expect(service.get(Number(job.rows[0].id))).resolves.toMatchObject({
+      errorMessage: '재수집 작업 처리 중 오류가 발생했습니다.',
+    });
+  });
+
+  it('paginates history by offset or cursor while returning every active job separately', async () => {
+    await pool.query(`
+      insert into reprocessing_jobs (
+        job_type, data_type, requested_from, requested_to, status, requested_by, completed_at
+      )
+      select 'MANUAL', 'sales', '2026-08-01', '2026-08-02',
+        case when number = 1 then 'PENDING' else 'SUCCEEDED' end,
+        'admin', case when number = 1 then null else now() end
+      from generate_series(1, 30) as number
+    `);
+    const service = new ReprocessingService({
+      pool, sourceSystem: 'mock', ingestion: { ingest: async () => emptyResult() },
+    });
+
+    const first = await service.listPage({ limit: 5, offset: 0 });
+    const offsetPage = await service.listPage({ limit: 5, offset: 5 });
+    const cursorPage = await service.listPage({ limit: 5, cursor: first.nextCursor! });
+
+    expect(first.jobs.map((job) => job.id)).toEqual([30, 29, 28, 27, 26]);
+    expect(first.activeJobs.map((job) => job.id)).toEqual([1]);
+    expect(first).toMatchObject({ total: 30, hasMore: true, nextCursor: 26 });
+    expect(offsetPage.jobs.map((job) => job.id)).toEqual([25, 24, 23, 22, 21]);
+    expect(cursorPage.jobs.map((job) => job.id)).toEqual([25, 24, 23, 22, 21]);
   });
 });
 

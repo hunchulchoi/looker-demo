@@ -106,6 +106,7 @@ async function start(): Promise<void> {
     await pool.end();
   });
   await app.listen({ port: config.port, host: '0.0.0.0' });
+  await reprocessing.start();
   stopSchedulers = startSchedulers({ generate, ingestion, reconciliation, logger: app.log });
 }
 

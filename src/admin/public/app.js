@@ -3,7 +3,12 @@
 
   var POLL_INTERVAL_MS = 1500;
   var DAY_MS = 86400000;
+  var KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+  var PAGE_LIMIT = 25;
   var jobs = [];
+  var currentActiveJobs = [];
+  var pageOffset = 0;
+  var pageInfo = { limit: PAGE_LIMIT, offset: 0, total: 0, hasMore: false, nextCursor: null };
   var activeFilter = 'all';
   var pendingRequest = null;
   var modalTrigger = null;
@@ -20,6 +25,9 @@
   var historyLoading = document.getElementById('history-loading');
   var historyEmpty = document.getElementById('history-empty');
   var historyWrap = document.getElementById('history-table-wrap');
+  var historyPrevious = document.getElementById('history-previous');
+  var historyNext = document.getElementById('history-next');
+  var historyPageStatus = document.getElementById('history-page-status');
   var lastUpdated = document.getElementById('last-updated');
   var toast = document.getElementById('toast');
   var backdrop = document.getElementById('modal-backdrop');
@@ -53,6 +61,15 @@
     reprocessingForm.addEventListener('submit', prepareReprocessing);
     document.getElementById('logout-button').addEventListener('click', logout);
     document.getElementById('status-filters').addEventListener('click', changeFilter);
+    historyPrevious.addEventListener('click', function () {
+      pageOffset = Math.max(0, pageOffset - PAGE_LIMIT);
+      void loadJobs(true);
+    });
+    historyNext.addEventListener('click', function () {
+      if (!pageInfo.hasMore) return;
+      pageOffset += PAGE_LIMIT;
+      void loadJobs(true);
+    });
     modalClose.addEventListener('click', closeModal);
     backdrop.addEventListener('click', function (event) { if (event.target === backdrop) closeModal(); });
     document.addEventListener('keydown', handleModalKeys);
@@ -92,11 +109,11 @@
     hideError(formError);
     var fromInput = document.getElementById('date-from');
     var toInput = document.getElementById('date-to');
-    var from = new Date(fromInput.value);
-    var to = new Date(toInput.value);
+    var from = parseKstDateTimeLocal(fromInput.value);
+    var to = parseKstDateTimeLocal(toInput.value);
     fromInput.removeAttribute('aria-invalid');
     toInput.removeAttribute('aria-invalid');
-    if (!fromInput.value || !toInput.value || Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+    if (!from || !to) {
       fromInput.setAttribute('aria-invalid', 'true');
       toInput.setAttribute('aria-invalid', 'true');
       return showError(formError, '유효한 시작·종료 일시를 모두 입력해 주세요.');
@@ -165,6 +182,7 @@
       });
       closeModal();
       pendingRequest = null;
+      pageOffset = 0;
       showToast('총 ' + result.jobs.length + '건의 재수집 작업이 큐에 등록되었습니다. 순차 처리를 시작합니다.');
       await loadJobs(false);
     } catch (error) {
@@ -180,8 +198,15 @@
       historyWrap.hidden = true;
     }
     try {
-      var data = await api('/admin/api/reprocessing?limit=200');
+      var data = await api('/admin/api/reprocessing?limit=' + PAGE_LIMIT + '&offset=' + pageOffset);
       jobs = data.jobs;
+      currentActiveJobs = data.activeJobs || jobs.filter(function (job) {
+        return ['PENDING', 'RUNNING', 'CANCEL_REQUESTED'].includes(job.status);
+      });
+      pageInfo = data.page || {
+        limit: PAGE_LIMIT, offset: pageOffset, total: jobs.length,
+        hasMore: false, nextCursor: null
+      };
       showConsole();
       renderJobs();
       lastUpdated.textContent = '마지막 갱신 ' + new Intl.DateTimeFormat('ko-KR', {
@@ -214,13 +239,12 @@
   function renderJobs() {
     renderActiveJobs();
     renderHistory();
+    renderPagination();
   }
 
   function renderActiveJobs() {
     activeJobs.replaceChildren();
-    var active = jobs.filter(function (job) {
-      return ['PENDING', 'RUNNING', 'CANCEL_REQUESTED'].includes(job.status);
-    });
+    var active = currentActiveJobs;
     if (active.length === 0) {
       var empty = element('div', 'active-card');
       var title = element('strong');
@@ -246,10 +270,15 @@
       progress.setAttribute('aria-valuemin', '0');
       progress.setAttribute('aria-valuemax', '100');
       progress.setAttribute('aria-live', 'polite');
-      if (job.progress !== null) progress.setAttribute('aria-valuenow', String(job.progress));
-      else progress.setAttribute('aria-valuetext', '페이지 단위 수집 진행 중');
-      progress.appendChild(element('div', 'progress-bar'));
-      card.append(header, progress, metricGrid(job));
+      var progressValue = Math.max(0, Math.min(100, Number(job.progress) || 0));
+      progress.setAttribute('aria-valuenow', String(progressValue));
+      progress.setAttribute('aria-valuetext', progressValue + '% 처리됨');
+      var progressBar = element('div', 'progress-bar');
+      progressBar.style.width = progressValue + '%';
+      progress.appendChild(progressBar);
+      var progressText = element('p', 'progress-text');
+      progressText.textContent = progressValue + '% · ' + (job.status === 'CANCELLED' ? '취소 시점까지 처리됨' : '요청 범위 기준');
+      card.append(header, progress, progressText, metricGrid(job));
       if (job.status === 'PENDING' || job.status === 'RUNNING') {
         var footer = element('div', 'active-card-footer');
         footer.appendChild(actionButton('수집 중단 요청', 'button button-danger button-small', function (event) {
@@ -271,13 +300,21 @@
       row.append(
         tableCell('작업', jobIdentity(job)),
         tableCell('요청 범위', rangeNode(job)),
-        tableCell('상태', statusBadge(job.status)),
+        tableCell('상태', historyStatus(job)),
         countCell('수신', job.received), countCell('신규', job.inserted), countCell('갱신', job.updated),
         countCell('동일', job.unchanged), countCell('격리', job.quarantined), countCell('실패', job.failed),
         tableCell('작업', actionNodes(job))
       );
       historyBody.appendChild(row);
     });
+  }
+
+  function renderPagination() {
+    var totalPages = Math.max(1, Math.ceil(pageInfo.total / pageInfo.limit));
+    var currentPage = Math.min(totalPages, Math.floor(pageInfo.offset / pageInfo.limit) + 1);
+    historyPageStatus.textContent = currentPage + ' / ' + totalPages + ' 페이지 · 총 ' + formatCount(pageInfo.total);
+    historyPrevious.disabled = pageInfo.offset <= 0;
+    historyNext.disabled = !pageInfo.hasMore;
   }
 
   function jobIdentity(job) {
@@ -385,11 +422,6 @@
         var message = element('p');
         message.textContent = String(error.message || '상세 메시지가 없습니다.');
         item.append(code, message);
-        if (error.source_record_id) {
-          var source = element('p', 'mono');
-          source.textContent = '원본 ID: ' + String(error.source_record_id);
-          item.appendChild(source);
-        }
         if (error.payload) {
           var payload = element('pre', 'payload');
           payload.textContent = JSON.stringify(error.payload, null, 2);
@@ -443,6 +475,17 @@
     var badge = element('span', 'status-badge status-' + (statusMeta[status] ? status : 'PENDING'));
     badge.textContent = meta[0] + ' ' + meta[1];
     return badge;
+  }
+
+  function historyStatus(job) {
+    var box = element('span');
+    box.appendChild(statusBadge(job.status));
+    if (job.status === 'CANCELLED') {
+      var cancelledProgress = element('span', 'cell-secondary');
+      cancelledProgress.textContent = (Number(job.progress) || 0) + '%에서 취소';
+      box.appendChild(cancelledProgress);
+    }
+    return box;
   }
 
   function tableCell(label, content) {
@@ -538,13 +581,19 @@
   function setDefaultDates() {
     var now = new Date();
     var yesterday = new Date(now.getTime() - DAY_MS);
-    document.getElementById('date-to').value = localDateTime(now);
-    document.getElementById('date-from').value = localDateTime(yesterday);
+    document.getElementById('date-to').value = kstDateTimeLocal(now);
+    document.getElementById('date-from').value = kstDateTimeLocal(yesterday);
   }
 
-  function localDateTime(date) {
-    var local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-    return local.toISOString().slice(0, 16);
+  function parseKstDateTimeLocal(value) {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(value)) return null;
+    var withSeconds = value.length === 16 ? value + ':00' : value;
+    var parsed = new Date(withSeconds + '+09:00');
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  function kstDateTimeLocal(date) {
+    return new Date(date.getTime() + KST_OFFSET_MS).toISOString().slice(0, 16);
   }
 
   function formatKst(value) {

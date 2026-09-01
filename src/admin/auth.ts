@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 
 const COOKIE_NAME = 'pos_scm_admin_session';
 const SESSION_TTL_MILLISECONDS = 8 * 60 * 60 * 1_000;
@@ -14,6 +14,153 @@ export interface AdminAuthOptions {
   secureCookies?: boolean;
 }
 
+export interface AdminLoginLimiterOptions {
+  clock?: () => Date;
+  perIpLimit?: number;
+  globalLimit?: number;
+  windowMs?: number;
+  baseBackoffMs?: number;
+  maxBackoffMs?: number;
+  maxIpEntries?: number;
+}
+
+interface LoginFailures {
+  failures: number[];
+  consecutive: number;
+  blockedUntil: number;
+  lastSeen: number;
+  inFlight: number;
+}
+
+export class AdminLoginLimiter {
+  private readonly byIp = new Map<string, LoginFailures>();
+  private globalFailures: number[] = [];
+  private globalInFlight = 0;
+  private readonly clock: () => Date;
+  private readonly perIpLimit: number;
+  private readonly globalLimit: number;
+  private readonly windowMs: number;
+  private readonly baseBackoffMs: number;
+  private readonly maxBackoffMs: number;
+  private readonly maxIpEntries: number;
+
+  constructor(options: AdminLoginLimiterOptions = {}) {
+    this.clock = options.clock ?? (() => new Date());
+    this.perIpLimit = options.perIpLimit ?? 5;
+    this.globalLimit = options.globalLimit ?? 50;
+    this.windowMs = options.windowMs ?? 60_000;
+    this.baseBackoffMs = options.baseBackoffMs ?? 1_000;
+    this.maxBackoffMs = options.maxBackoffMs ?? 30_000;
+    this.maxIpEntries = options.maxIpEntries ?? 1_000;
+  }
+
+  get size(): number {
+    return this.byIp.size;
+  }
+
+  check(ip: string): { allowed: boolean; retryAfterSeconds: number } {
+    const now = this.clock().getTime();
+    this.prune(now);
+    if (this.globalFailures.length + this.globalInFlight >= this.globalLimit) {
+      const wait = this.globalFailures.length >= this.globalLimit
+        ? this.globalFailures[0] + this.windowMs - now
+        : this.baseBackoffMs;
+      return denied(wait);
+    }
+    const entry = this.byIp.get(ip);
+    if (!entry) return { allowed: true, retryAfterSeconds: 0 };
+    entry.lastSeen = now;
+    if (entry.blockedUntil > now) return denied(entry.blockedUntil - now);
+    if (entry.failures.length + entry.inFlight >= this.perIpLimit) {
+      const wait = entry.failures.length >= this.perIpLimit
+        ? entry.failures[0] + this.windowMs - now
+        : this.baseBackoffMs;
+      return denied(wait);
+    }
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  begin(ip: string): { allowed: boolean; retryAfterSeconds: number } {
+    const limit = this.check(ip);
+    if (!limit.allowed) return limit;
+    const now = this.clock().getTime();
+    let entry = this.byIp.get(ip);
+    if (!entry) {
+      if (!this.makeRoom()) return denied(this.baseBackoffMs);
+      entry = { failures: [], consecutive: 0, blockedUntil: 0, lastSeen: now, inFlight: 0 };
+      this.byIp.set(ip, entry);
+    }
+    entry.inFlight += 1;
+    entry.lastSeen = now;
+    this.globalInFlight += 1;
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  recordFailure(ip: string): void {
+    const now = this.clock().getTime();
+    this.prune(now);
+    let entry = this.byIp.get(ip);
+    if (!entry) {
+      if (!this.makeRoom()) return;
+      entry = { failures: [], consecutive: 0, blockedUntil: 0, lastSeen: now, inFlight: 0 };
+      this.byIp.set(ip, entry);
+    }
+    this.completeReservation(entry);
+    entry.failures.push(now);
+    entry.consecutive += 1;
+    entry.lastSeen = now;
+    const backoff = Math.min(this.maxBackoffMs, this.baseBackoffMs * 2 ** (entry.consecutive - 1));
+    entry.blockedUntil = now + backoff;
+    this.globalFailures.push(now);
+    if (this.globalFailures.length > this.globalLimit) this.globalFailures.shift();
+  }
+
+  recordSuccess(ip: string): void {
+    const entry = this.byIp.get(ip);
+    if (!entry) return;
+    this.completeReservation(entry);
+    entry.failures = [];
+    entry.consecutive = 0;
+    entry.blockedUntil = 0;
+    if (entry.inFlight === 0) this.byIp.delete(ip);
+  }
+
+  reset(): void {
+    this.byIp.clear();
+    this.globalFailures = [];
+    this.globalInFlight = 0;
+  }
+
+  private prune(now: number): void {
+    const cutoff = now - this.windowMs;
+    this.globalFailures = this.globalFailures.filter((timestamp) => timestamp > cutoff);
+    for (const [ip, entry] of this.byIp) {
+      entry.failures = entry.failures.filter((timestamp) => timestamp > cutoff);
+      if (entry.failures.length === 0 && entry.blockedUntil <= now && entry.inFlight === 0) this.byIp.delete(ip);
+    }
+  }
+
+  private makeRoom(): boolean {
+    if (this.byIp.size < this.maxIpEntries) return true;
+    let oldestIp: string | undefined;
+    let oldestSeen = Number.POSITIVE_INFINITY;
+    for (const [ip, entry] of this.byIp) {
+      if (entry.inFlight === 0 && entry.lastSeen < oldestSeen) {
+        oldestIp = ip;
+        oldestSeen = entry.lastSeen;
+      }
+    }
+    if (oldestIp) this.byIp.delete(oldestIp);
+    return oldestIp !== undefined;
+  }
+
+  private completeReservation(entry: LoginFailures): void {
+    if (entry.inFlight === 0) return;
+    entry.inFlight -= 1;
+    this.globalInFlight = Math.max(0, this.globalInFlight - 1);
+  }
+}
+
 export class AdminAuth {
   private readonly sessions = new Map<string, Session>();
   private readonly clock: () => Date;
@@ -22,7 +169,7 @@ export class AdminAuth {
     this.clock = options.clock ?? (() => new Date());
   }
 
-  authenticate(password: string): boolean {
+  authenticate(password: string): Promise<boolean> {
     return verifyAdminPassword(password, this.options.passwordHash);
   }
 
@@ -72,22 +219,35 @@ export class AdminAuth {
   }
 }
 
-export function hashAdminPassword(password: string, salt = randomBytes(16).toString('base64url')): string {
-  const digest = scryptSync(password, salt, 64).toString('base64url');
+export async function hashAdminPassword(password: string, salt = randomBytes(16).toString('base64url')): Promise<string> {
+  const digest = (await deriveScrypt(password, salt)).toString('base64url');
   return `scrypt$${salt}$${digest}`;
 }
 
-export function verifyAdminPassword(password: string, encodedHash: string): boolean {
+export async function verifyAdminPassword(password: string, encodedHash: string): Promise<boolean> {
   const [algorithm, salt, encodedDigest, extra] = encodedHash.split('$');
   if (algorithm !== 'scrypt' || !salt || !encodedDigest || extra !== undefined) return false;
   try {
     const expected = Buffer.from(encodedDigest, 'base64url');
     if (expected.length !== 64) return false;
-    const actual = scryptSync(password, salt, 64);
+    const actual = await deriveScrypt(password, salt);
     return timingSafeEqual(actual, expected);
   } catch {
     return false;
   }
+}
+
+function deriveScrypt(password: string, salt: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, salt, 64, (error, derivedKey) => {
+      if (error) reject(error);
+      else resolve(derivedKey);
+    });
+  });
+}
+
+function denied(milliseconds: number): { allowed: false; retryAfterSeconds: number } {
+  return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil(milliseconds / 1_000)) };
 }
 
 function parseCookies(header: string): Map<string, string> {
