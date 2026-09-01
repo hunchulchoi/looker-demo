@@ -190,7 +190,8 @@ CREATE TABLE IF NOT EXISTS reprocessing_jobs (
   quarantined_count INTEGER NOT NULL DEFAULT 0,
   failed_count INTEGER NOT NULL DEFAULT 0,
   error_message TEXT,
-  CHECK (requested_to >= requested_from)
+  CHECK (requested_to >= requested_from),
+  CHECK (requested_to - requested_from <= INTERVAL '31 days')
 );
 
 CREATE INDEX IF NOT EXISTS reprocessing_jobs_queue_idx

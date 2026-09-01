@@ -33,11 +33,11 @@ describe('database migrations', () => {
       expect(tables.rows.map((row) => row.name)).not.toContain(null);
 
       const keys = await pool.query<{ table_name: string; definition: string }>(`
-        select relation.relname as table_name, pg_get_constraintdef(constraint.oid) as definition
-        from pg_constraint as constraint
-        join pg_class as relation on relation.oid = constraint.conrelid
+        select relation.relname as table_name, pg_get_constraintdef(database_constraint.oid) as definition
+        from pg_constraint as database_constraint
+        join pg_class as relation on relation.oid = database_constraint.conrelid
         where relation.relname in ('sales', 'production', 'discounts', 'sync_checkpoints')
-          and constraint.contype in ('p', 'u')
+          and database_constraint.contype in ('p', 'u')
       `);
       expect(
         keys.rows.some(
@@ -85,6 +85,35 @@ describe('database migrations', () => {
           'created_at',
         ]),
       );
+    } finally {
+      await pool.end();
+    }
+  });
+
+  itWithDatabase('rejects a reprocessing job spanning more than 31 days', async () => {
+    const { createPool } = await import('../../src/db/pool.js');
+    const { runMigrations } = await import('../../src/db/migrate.js');
+    const pool = createPool({
+      databaseUrl: databaseUrl!,
+      port: 3000,
+      mockSeed: 'test',
+      generationIntervalMs: 10_000,
+      overlapMinutes: 10,
+      adminPasswordHash: 'test-hash',
+    });
+
+    try {
+      await runMigrations(pool);
+
+      await expect(
+        pool.query(
+          `
+            insert into reprocessing_jobs (
+              job_type, data_type, requested_from, requested_to, status, requested_by
+            ) values ('MANUAL', 'sales', '2026-01-01T00:00:00Z', '2026-02-02T00:00:00Z', 'PENDING', 'admin')
+          `,
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
     } finally {
       await pool.end();
     }
