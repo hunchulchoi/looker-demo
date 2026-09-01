@@ -1,0 +1,141 @@
+import { createHash } from 'node:crypto';
+
+import type { Pool } from 'pg';
+
+import type { SourceAdapter } from '../adapters/source.js';
+import type { SourceDataType } from '../domain/types.js';
+
+export interface ReconciliationRequest {
+  type: SourceDataType;
+  from: string;
+  to: string;
+}
+
+export interface ReconciliationResult {
+  sourceCount: number;
+  databaseCount: number;
+  missing: number;
+  mismatched: number;
+  matched: boolean;
+  reprocessingJobId: number | null;
+}
+
+export interface ReconciliationServiceOptions {
+  adapter: SourceAdapter;
+  pool: Pool;
+  sourceSystem: string;
+}
+
+interface RawIdentity {
+  source_record_id: string;
+  payload_hash: string;
+}
+
+export class ReconciliationService {
+  constructor(private readonly options: ReconciliationServiceOptions) {}
+
+  async reconcile(request: ReconciliationRequest): Promise<ReconciliationResult> {
+    const source = await this.sourceIdentities(request);
+    const database = await this.databaseIdentities(request);
+    let missing = 0;
+    let mismatched = 0;
+
+    for (const [id, hash] of source) {
+      const databaseHashes = database.get(id);
+      if (!databaseHashes) {
+        missing += 1;
+      } else if (!databaseHashes.has(hash)) {
+        mismatched += 1;
+      }
+    }
+    for (const id of database.keys()) {
+      if (!source.has(id)) mismatched += 1;
+    }
+
+    const matched = missing === 0 && mismatched === 0;
+    const reprocessingJobId = matched ? null : await this.findOrCreateRecoveryJob(request);
+    await this.options.pool.query(
+      `insert into reconciliation_results (
+        source_system, data_type, compared_from, compared_to, source_count, database_count,
+        missing_count, mismatched_count, matched, reprocessing_job_id
+      ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        this.options.sourceSystem,
+        request.type,
+        request.from,
+        request.to,
+        source.size,
+        database.size,
+        missing,
+        mismatched,
+        matched,
+        reprocessingJobId,
+      ],
+    );
+    return { sourceCount: source.size, databaseCount: database.size, missing, mismatched, matched, reprocessingJobId };
+  }
+
+  private async sourceIdentities(request: ReconciliationRequest): Promise<Map<string, string>> {
+    const identities = new Map<string, string>();
+    let cursor: string | undefined;
+    do {
+      const page = await this.options.adapter.fetchPage(request.type, {
+        from: request.from,
+        to: request.to,
+        cursor,
+      });
+      for (const record of page.items) {
+        if (typeof record !== 'object' || record === null || !('id' in record) || typeof record.id !== 'string') {
+          continue;
+        }
+        identities.set(record.id, sha256(JSON.stringify(record)));
+      }
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    return identities;
+  }
+
+  private async databaseIdentities(request: ReconciliationRequest): Promise<Map<string, Set<string>>> {
+    const result = await this.options.pool.query<RawIdentity>(
+      `select source_record_id, payload_hash
+       from raw_records
+       where source_system = $1 and data_type = $2
+         and source_updated_at >= $3 and source_updated_at <= $4`,
+      [this.options.sourceSystem, request.type, request.from, request.to],
+    );
+    const identities = new Map<string, Set<string>>();
+    for (const row of result.rows) {
+      const hashes = identities.get(row.source_record_id) ?? new Set<string>();
+      hashes.add(row.payload_hash);
+      identities.set(row.source_record_id, hashes);
+    }
+    return identities;
+  }
+
+  private async findOrCreateRecoveryJob(request: ReconciliationRequest): Promise<number> {
+    const created = await this.options.pool.query<{ id: number }>(
+      `insert into reprocessing_jobs (
+        job_type, data_type, source_system, requested_from, requested_to, status, requested_by
+      ) select 'AUTO_RECONCILIATION', $1, $2, $3, $4, 'PENDING', 'scheduler'
+      where not exists (
+        select 1 from reprocessing_jobs
+        where job_type = 'AUTO_RECONCILIATION' and data_type = $1 and source_system = $2
+          and requested_from = $3 and requested_to = $4 and status in ('PENDING', 'RUNNING')
+      ) returning id`,
+      [request.type, this.options.sourceSystem, request.from, request.to],
+    );
+    if (created.rows[0]) return created.rows[0].id;
+    const existing = await this.options.pool.query<{ id: number }>(
+      `select id from reprocessing_jobs
+       where job_type = 'AUTO_RECONCILIATION' and data_type = $1 and source_system = $2
+         and requested_from = $3 and requested_to = $4 and status in ('PENDING', 'RUNNING')
+       order by id limit 1`,
+      [request.type, this.options.sourceSystem, request.from, request.to],
+    );
+    return existing.rows[0]!.id;
+  }
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
