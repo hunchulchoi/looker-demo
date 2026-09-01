@@ -17,8 +17,9 @@ export class SourceRequestError extends Error {
     message: string,
     public readonly statusCode?: number,
     public readonly code?: string,
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, cause === undefined ? undefined : { cause });
     this.name = 'SourceRequestError';
   }
 }

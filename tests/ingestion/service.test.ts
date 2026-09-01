@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Pool } from 'pg';
 
@@ -61,7 +63,10 @@ describe('incremental ingestion service', () => {
   });
 
   afterEach(async () => {
-    await pool?.end();
+    if (!pool) return;
+    await pool.query('drop trigger if exists fail_second_ingestion_page on sales');
+    await pool.query('drop function if exists fail_second_ingestion_page()');
+    await pool.end();
   });
 
   itWithDatabase('stores a repeated page idempotently and retains two sales', async () => {
@@ -103,6 +108,8 @@ describe('incremental ingestion service', () => {
       { items: [{ ...secondSale, id: 'fail-record' }], nextCursor: null },
     ]);
     await pool!.query(`
+      drop trigger if exists fail_second_ingestion_page on sales;
+      drop function if exists fail_second_ingestion_page();
       create function fail_second_ingestion_page() returns trigger language plpgsql as $$
       begin
         if new.source_record_id = 'fail-record' then raise exception 'forced second page failure'; end if;
@@ -163,6 +170,67 @@ describe('incremental ingestion service', () => {
     await expect(pool!.query('select count(*)::int as count from raw_records')).resolves.toMatchObject({
       rows: [{ count: 2 }],
     });
+  });
+
+  itWithDatabase('preserves unknown source fields in raw JSON before quarantining an invalid payload', async () => {
+    const invalidSale = {
+      ...secondSale,
+      id: 'invalid-with-trace',
+      supplierTrace: 'source-only-value',
+      payload: { orderNumber: 'still invalid' },
+    };
+    const adapter = new PagedSalesAdapter([{ items: [invalidSale], nextCursor: null }]);
+    const service = new IngestionService({
+      adapter,
+      repository: repository!,
+      sourceSystem: 'mock',
+      overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    await expect(service.ingest({
+      type: 'sales',
+      from: '2026-09-01T00:00:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'manual',
+    })).resolves.toMatchObject({ quarantined: 1, failed: 0 });
+    await expect(pool!.query<{ supplier_trace: string; payload_hash: string }>(`
+      select payload ->> 'supplierTrace' as supplier_trace, payload_hash
+      from raw_records where source_record_id = 'invalid-with-trace'
+    `)).resolves.toMatchObject({
+      rows: [{
+        supplier_trace: 'source-only-value',
+        payload_hash: createHash('sha256').update(JSON.stringify(invalidSale)).digest('hex'),
+      }],
+    });
+  });
+
+  itWithDatabase('quarantines metadata-invalid records after preserving raw data with a stable identity', async () => {
+    const invalidMetadata = {
+      ...secondSale,
+      id: 'invalid-metadata',
+      status: '',
+      supplierTrace: 'metadata-invalid-source-value',
+    };
+    const adapter = new PagedSalesAdapter([{ items: [invalidMetadata], nextCursor: null }]);
+    const service = new IngestionService({
+      adapter,
+      repository: repository!,
+      sourceSystem: 'mock',
+      overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    await expect(service.ingest({
+      type: 'sales',
+      from: '2026-09-01T00:00:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'manual',
+    })).resolves.toMatchObject({ quarantined: 1, failed: 0 });
+    await expect(pool!.query(`
+      select payload ->> 'supplierTrace' as supplier_trace
+      from raw_records where source_record_id = 'invalid-metadata'
+    `)).resolves.toMatchObject({ rows: [{ supplier_trace: 'metadata-invalid-source-value' }] });
   });
 
   itWithDatabase('starts automatic collection at checkpoint minus overlap but preserves manual from', async () => {

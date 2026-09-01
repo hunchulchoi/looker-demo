@@ -4,20 +4,33 @@ export interface FailureLike {
   statusCode?: number;
   code?: string;
   name?: string;
+  cause?: unknown;
 }
 
 export function classifyFailure(error: FailureLike): FailureClass {
+  if (isRetryableFailure(error)) return 'retryable';
+  if (typeof error.cause === 'object' && error.cause !== null) {
+    return classifyFailure(error.cause as FailureLike);
+  }
+  return 'terminal';
+}
+
+function isRetryableFailure(error: FailureLike): boolean {
   if (
+    error.statusCode === 408 ||
     error.statusCode === 429 ||
     (error.statusCode !== undefined && error.statusCode >= 500) ||
     error.name === 'AbortError' ||
+    error.code === 'ABORT_ERR' ||
     error.code === 'ETIMEDOUT' ||
     error.code === 'ECONNRESET' ||
-    error.code === 'ECONNREFUSED'
+    error.code === 'ECONNREFUSED' ||
+    error.code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    error.code === 'UND_ERR_HEADERS_TIMEOUT'
   ) {
-    return 'retryable';
+    return true;
   }
-  return 'terminal';
+  return false;
 }
 
 export function backoffMs(attempt: number, random: () => number = Math.random): number {

@@ -15,6 +15,12 @@ export interface Checkpoint {
   cursor: string | null;
 }
 
+export interface RawRecordIdentity {
+  sourceRecordId: string;
+  sourceCreatedAt: string | null;
+  sourceUpdatedAt: string;
+}
+
 export type PersistedRecord =
   | SourceRecord<SalePayload>
   | SourceRecord<ProductionPayload>
@@ -43,7 +49,12 @@ export interface IngestionRunResult {
 export class PageRepository {
   constructor(private readonly db: Queryable) {}
 
-  async saveRaw(type: SourceDataType, sourceSystem: string, record: SourceRecord<unknown>): Promise<void> {
+  async saveRaw(
+    type: SourceDataType,
+    sourceSystem: string,
+    record: unknown,
+    identity: RawRecordIdentity,
+  ): Promise<void> {
     const payload = JSON.stringify(record);
     const hash = await sha256(payload);
     await this.db.query(
@@ -51,7 +62,15 @@ export class PageRepository {
         source_system, data_type, source_record_id, source_created_at, source_updated_at, payload, payload_hash
       ) values ($1, $2, $3, $4, $5, $6::jsonb, $7)
       on conflict do nothing`,
-      [sourceSystem, type, record.id, record.createdAt, record.updatedAt, payload, hash],
+      [
+        sourceSystem,
+        type,
+        identity.sourceRecordId,
+        identity.sourceCreatedAt,
+        identity.sourceUpdatedAt,
+        payload,
+        hash,
+      ],
     );
   }
 

@@ -5,6 +5,7 @@ import type { SourceAdapter, SourceQuery } from '../adapters/source.js';
 import {
   type IngestionRunResult,
   type PersistedRecord,
+  type RawRecordIdentity,
   IngestionRepository,
   type PageRepository,
 } from '../db/repositories.js';
@@ -126,6 +127,10 @@ export class IngestionService {
     const result: IngestionResult = { received: records.length, inserted: 0, updated: 0, unchanged: 0, quarantined: 0, failed: 0 };
     let checkpointAt: string | undefined;
     for (const record of records) {
+      const rawIdentity = rawRecordIdentity(record);
+      if (rawIdentity) {
+        await page.saveRaw(type, this.options.sourceSystem, record, rawIdentity);
+      }
       const metadata = sourceRecord.safeParse(record);
       if (!metadata.success) {
         await page.quarantine(
@@ -139,7 +144,6 @@ export class IngestionService {
         checkpointAt = latestTimestamp(checkpointAt, sourceTimestamp(record));
         continue;
       }
-      await page.saveRaw(type, this.options.sourceSystem, metadata.data);
       const parsed = parsePayload(type, metadata.data);
       if (!parsed.success) {
         await page.quarantine(runId, this.options.sourceSystem, type, record, parsed.reason);
@@ -172,6 +176,21 @@ function sourceTimestamp(record: unknown): string | undefined {
     typeof record.updatedAt === 'string' && !Number.isNaN(Date.parse(record.updatedAt))
     ? new Date(record.updatedAt).toISOString()
     : undefined;
+}
+
+function rawRecordIdentity(record: unknown): RawRecordIdentity | undefined {
+  if (typeof record !== 'object' || record === null) return undefined;
+  const { id, createdAt, updatedAt } = record as Record<string, unknown>;
+  // raw_records requires both a stable source ID and a valid source update time.
+  // Records lacking either stay quarantined only; fabricating either would break idempotency.
+  if (typeof id !== 'string' || id.length === 0 || typeof updatedAt !== 'string' || Number.isNaN(Date.parse(updatedAt))) {
+    return undefined;
+  }
+  return {
+    sourceRecordId: id,
+    sourceCreatedAt: typeof createdAt === 'string' && !Number.isNaN(Date.parse(createdAt)) ? createdAt : null,
+    sourceUpdatedAt: updatedAt,
+  };
 }
 
 function latestTimestamp(current: string | undefined, candidate: string | undefined): string | undefined {
