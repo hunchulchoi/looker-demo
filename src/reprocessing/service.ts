@@ -946,8 +946,8 @@ function progressForPage(fromValue: string, toValue: string, page: IngestionPage
 }
 
 function safeErrorMessage(error: unknown): string {
-  if (!(error instanceof Error)) return 'Unknown reprocessing failure';
-  return error.message.slice(0, 2_000);
+  void error;
+  return 'Reprocessing worker failed';
 }
 
 function safePayloadForType(type: SourceDataType, value: unknown): Record<string, unknown> {

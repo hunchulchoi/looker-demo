@@ -3,6 +3,7 @@
 ## 1. 운영 기준
 
 - 모든 명령은 `docker-compose.yml`이 있는 저장소 최상위에서 실행한다.
+- 운영 호스트에는 Docker Engine/Compose v2, Git, Bash 4+, `curl`이 필요하다. 호스트 Node.js/npm은 필요하지 않다.
 - 실서버에서는 `.env` 권한을 최소화하고, 비밀은 조직 secret manager로 이전한다.
 - TLS 리버스 프록시 뒤에서 `ADMIN_SECURE_COOKIES=true`로 운영한다. 현 Compose의 직접 포트 노출은 로컬/MVP용이다.
 - 이 MVP의 외부 페이지·SMS·메신저 알림은 미구현이므로 운영 담당자가 Grafana 운영 대시보드와 로그를 점검한다.
@@ -57,7 +58,8 @@ docker compose up -d
 COOKIE_JAR=/tmp/pos-scm-admin-cookie.txt
 read -rsp "운영 콘솔 비밀번호: " ADMIN_PASSWORD && echo
 export ADMIN_PASSWORD
-node -e 'process.stdout.write(JSON.stringify({password:process.env.ADMIN_PASSWORD}))' | \
+docker run --rm -i -e ADMIN_PASSWORD node:22-bookworm-slim \
+  node -e 'process.stdout.write(JSON.stringify({password:process.env.ADMIN_PASSWORD}))' | \
   curl --fail --silent --show-error -c "$COOKIE_JAR" \
     -H 'content-type: application/json' --data-binary @- \
     http://localhost:3000/admin/login
@@ -88,10 +90,10 @@ rm -f "$COOKIE_JAR"
 
 ```bash
 # 기본: ./backups, 30일 초과 파일 삭제
-npm run backup
+scripts/backup.sh
 
 # 별도 경로, 14일 보관
-BACKUP_DIR=/srv/pos-scm-backups BACKUP_RETENTION_DAYS=14 npm run backup
+BACKUP_DIR=/srv/pos-scm-backups BACKUP_RETENTION_DAYS=14 scripts/backup.sh
 ```
 
 스크립트는 `pg_dump --format=custom --compress=6`을 쓰고 최종 파일 경로를 출력한다. 권장:
@@ -100,6 +102,26 @@ BACKUP_DIR=/srv/pos-scm-backups BACKUP_RETENTION_DAYS=14 npm run backup
 - 서버와 장애 도메인이 다른 암호화 저장소로 복제
 - 백업 파일 크기·종료코드·SHA-256·보관 삭제 결과 기록
 - 월 1회 새 DB 이름으로 복구 훈련
+
+### Grafana 상태 백업
+
+프로비저닝 대시보드·datasource 정의는 Git에서 재생성되지만, Grafana 사용자·조직·설정은 `grafana_data` volume의 SQLite 상태에 있다. PostgreSQL 백업만으로는 이 상태가 복구되지 않는다. 일관된 Grafana 상태 백업을 위해 Grafana만 잠시 중지한다. 스크립트는 `grafana.db`와 선택적인 writable data만 보관하고, 읽기 전용으로 bind mount된 대시보드 JSON은 Git을 복구 원본으로 둔다.
+
+```bash
+docker compose stop grafana
+GRAFANA_BACKUP_DIR=./backups/grafana GRAFANA_BACKUP_RETENTION_DAYS=30 scripts/grafana-backup.sh
+docker compose start grafana
+curl --fail http://localhost:3001/api/health
+```
+
+Grafana 상태 복구는 운영 Grafana가 중지된 상태와 명시적인 `--confirm`을 요구한다. 복구 전 현재 상태를 한 번 더 백업한다.
+
+```bash
+docker compose stop grafana
+scripts/grafana-restore.sh --confirm ./backups/grafana/grafana_YYYYMMDDTHHMMSSZ_PID.tar.gz
+docker compose start grafana
+curl --fail http://localhost:3001/api/health
+```
 
 ## 5. 복구
 
@@ -114,6 +136,73 @@ docker compose exec -T postgres psql -U postgres -d pos_scm_restore_yyyymmdd \
 
 복구 검증 후 운영 전환은 별도 변경 창구에서 한다. 현 Compose의 `POSTGRES_DB`를 복구 DB로 바꾸어 앱·Grafana를 재생성하는 방식이나, 검증된 dump를 새 운영 DB에 복구하는 방식을 선택한다. 전환 전에 기존 DB 백업과 rollback 시점을 기록한다.
 
+### 새 호스트 전체 복구·전환·rollback 순서
+
+아래는 소스, 구성·secret, PostgreSQL, Grafana, health, 전환 순서를 빠뜨리지 않기 위한 실행 예다. 값은 승인된 배포 기록과 secret manager에서 가져오며 예시 비밀번호를 운영에 쓰지 않는다. 새 호스트의 빈 전용 경로에서만 실행한다.
+
+```bash
+export DEPLOY_ROOT=/srv/pos-scm
+export REPOSITORY_URL=https://example.invalid/approved/pos-scm.git
+export RELEASE_COMMIT=REPLACE_WITH_APPROVED_COMMIT_SHA
+export PREVIOUS_RELEASE_COMMIT=REPLACE_WITH_PREVIOUS_COMMIT_SHA
+export PG_BACKUP=/srv/recovery/pos_scm_YYYYMMDDTHHMMSSZ_PID.dump
+export GRAFANA_BACKUP=/srv/recovery/grafana_YYYYMMDDTHHMMSSZ_PID.tar.gz
+export RESTORED_DATABASE=pos_scm_restore_yyyymmdd
+export SERVICE_HOST=pos-scm.example.com
+export NEW_HOST_IP=192.0.2.20
+export OLD_HOST_IP=192.0.2.10
+
+install -d -m 700 "$DEPLOY_ROOT"
+test ! -e "$DEPLOY_ROOT/release"
+git clone "$REPOSITORY_URL" "$DEPLOY_ROOT/release"
+cd "$DEPLOY_ROOT/release"
+git switch --detach "$RELEASE_COMMIT"
+cp .env.example .env
+chmod 600 .env
+```
+
+이 시점에 secret manager의 새 `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`, `GRAFANA_READER_PASSWORD`, `ADMIN_PASSWORD_HASH`, `GRAFANA_ADMIN_PASSWORD`를 `.env`에 입력한다. 값이 채워지기 전에는 서비스를 기동하지 않는다. 그 다음 구성과 두 archive를 검증하고 PostgreSQL을 먼저 복구한다.
+
+```bash
+docker compose config --quiet
+test -r "$PG_BACKUP" -a -s "$PG_BACKUP"
+test -r "$GRAFANA_BACKUP" -a -s "$GRAFANA_BACKUP"
+docker compose up -d postgres --wait
+scripts/restore.sh --confirm "$PG_BACKUP" "$RESTORED_DATABASE"
+export POSTGRES_DB="$RESTORED_DATABASE"
+```
+
+Grafana는 아직 시작하지 않은 상태에서 상태를 복구한다. 이어 앱·Grafana를 빌드해 세 서비스 health와 복구 DB를 검증한다.
+
+```bash
+scripts/grafana-restore.sh --confirm "$GRAFANA_BACKUP"
+docker compose up -d --build --wait
+docker compose ps
+docker compose exec -T postgres psql -U postgres -d "$POSTGRES_DB" -c 'select count(*) from sales'
+curl --fail http://localhost:3000/health
+curl --fail http://localhost:3001/api/health
+```
+
+TLS/LB/DNS는 이 저장소가 소유하지 않으므로 실제 route 변경 명령은 조직의 승인된 네트워크 runbook을 사용한다. 변경 전에는 운영 hostname을 새 IP로만 해석해 사전 검증하고, 승인자가 route를 바꾼 직후 일반 hostname을 확인한다.
+
+```bash
+curl --fail --resolve "$SERVICE_HOST:443:$NEW_HOST_IP" "https://$SERVICE_HOST/health"
+# 여기서 승인된 조직 TLS/LB/DNS runbook으로 NEW_HOST_IP에 전환
+curl --fail "https://$SERVICE_HOST/health"
+```
+
+전환 검증이 실패하면 먼저 같은 승인 runbook으로 route를 `OLD_HOST_IP`에 되돌린다. 데이터 볼륨이나 새 호스트 파일을 삭제하지 않으며, 직전 호스트가 정상인지 확인한다. 새 호스트의 코드만 직전 release로 점검해야 할 때에는 다음처럼 데이터 보존 상태로 재생성한다.
+
+```bash
+# 승인된 조직 TLS/LB/DNS runbook으로 OLD_HOST_IP에 rollback한 직후
+curl --fail --resolve "$SERVICE_HOST:443:$OLD_HOST_IP" "https://$SERVICE_HOST/health"
+git switch --detach "$PREVIOUS_RELEASE_COMMIT"
+docker compose up -d --build --wait
+curl --fail http://localhost:3000/health
+```
+
+DB까지 rollback해야 한다면 새 호스트의 앱·Grafana를 중지하고, 전환 전 PostgreSQL dump를 **다른 새 DB 이름**으로 `scripts/restore.sh --confirm` 복구한 뒤 `POSTGRES_DB`를 그 이름으로 바꾼다. Grafana도 전환 전 archive로 `scripts/grafana-restore.sh --confirm` 복구한다. 운영 DB 또는 volume을 덮어쓰거나 삭제하지 않는다.
+
 ## 6. 관리자 비밀번호 변경
 
 1. README 2.2 명령으로 새 `ADMIN_PASSWORD_HASH`를 만든다.
@@ -125,7 +214,7 @@ docker compose up -d --no-deps --force-recreate app
 curl --fail http://localhost:3000/health
 ```
 
-세션은 앱 메모리에 8시간 보관되므로 재생성 시 모든 기존 세션이 종료된다. 이전 비밀번호 로그인 실패과 새 비밀번호 성공을 확인한다.
+세션은 앱 메모리에 8시간 보관되므로 재생성 시 모든 기존 세션이 종료된다. 이전 비밀번호 로그인 실패와 새 비밀번호 성공을 확인한다.
 
 ## 7. Grafana 계정·데이터소스 관리
 

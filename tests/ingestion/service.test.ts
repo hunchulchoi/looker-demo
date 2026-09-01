@@ -223,6 +223,45 @@ describe('incremental ingestion service', () => {
     ).resolves.toMatchObject({ rows: [{ last_success_at: new Date('2026-09-01T00:30:00.000Z') }] });
   });
 
+  itWithDatabase('persists only stable failure metadata when an upstream error contains secrets', async () => {
+    const secret = 'Bearer vendor-api-secret-123';
+    const service = new IngestionService({
+      adapter: {
+        fetchPage: async () => {
+          throw Object.assign(new Error(`supplier rejected ${secret}`), {
+            statusCode: 503,
+            code: 'vendor-client-secret-456',
+          });
+        },
+      },
+      repository: repository!, sourceSystem: 'vendor', overlapMinutes: 10,
+      retry: { maxAttempts: 1, sleep: async () => undefined },
+    });
+
+    await expect(service.ingest({
+      type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T01:00:00Z', mode: 'manual',
+    })).resolves.toMatchObject({ failed: 1 });
+    const persisted = await pool!.query(`
+      select run.error_message as run_error, failure.error_message as failure_error,
+        dashboard.error_message as dashboard_error
+      from ingestion_runs run
+      join ingestion_failures failure on failure.ingestion_run_id = run.id
+      join v_ingestion_failures_open dashboard
+        on dashboard.source_system = failure.source_system
+       and dashboard.data_type = failure.data_type
+       and dashboard.created_at = failure.created_at
+      where run.source_system = 'vendor'
+    `);
+
+    expect(persisted.rows).toEqual([{
+      run_error: 'Source request failed (HTTP 503)',
+      failure_error: 'Source request failed (HTTP 503)',
+      dashboard_error: 'Source request failed (HTTP 503)',
+    }]);
+    expect(JSON.stringify(persisted.rows)).not.toContain('vendor-api-secret');
+    expect(JSON.stringify(persisted.rows)).not.toContain('vendor-client-secret');
+  });
+
   itWithDatabase('quarantines an invalid record while saving the valid record in its page', async () => {
     const invalidSale = {
       ...secondSale,
@@ -313,6 +352,27 @@ describe('incremental ingestion service', () => {
       select payload ->> 'supplierTrace' as supplier_trace
       from raw_records where source_record_id = 'invalid-metadata'
     `)).resolves.toMatchObject({ rows: [{ supplier_trace: 'metadata-invalid-source-value' }] });
+  });
+
+  itWithDatabase('quarantines records with blank identifiers or timestamps without an explicit offset', async () => {
+    const records = [
+      { ...firstSale, id: '   ' },
+      { ...firstSale, id: 'blank-order', payload: { ...firstSale.payload, orderNumber: '   ' } },
+      { ...firstSale, id: 'local-created', createdAt: '2026-09-01T00:30:00' },
+      { ...firstSale, id: 'date-updated', updatedAt: '2026-09-01' },
+    ];
+    const service = new IngestionService({
+      adapter: new PagedSalesAdapter([{ items: records, nextCursor: null }]),
+      repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    await expect(service.ingest({
+      type: 'sales', from: '2026-08-31T00:00:00Z', to: '2026-09-02T00:00:00Z', mode: 'manual',
+    })).resolves.toMatchObject({ received: 4, inserted: 0, quarantined: 4, failed: 0 });
+    await expect(pool!.query('select count(*)::int as count from sales')).resolves.toMatchObject({
+      rows: [{ count: 0 }],
+    });
   });
 
   itWithDatabase('starts automatic collection at checkpoint minus overlap but preserves manual from', async () => {

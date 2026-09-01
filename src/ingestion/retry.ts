@@ -1,5 +1,12 @@
 export type FailureClass = 'retryable' | 'terminal';
 
+export interface FailureSummary {
+  errorClass: FailureClass;
+  statusCode?: number;
+  code?: string;
+  message: string;
+}
+
 export interface FailureLike {
   statusCode?: number;
   code?: string;
@@ -13,6 +20,49 @@ export function classifyFailure(error: FailureLike): FailureClass {
     return classifyFailure(error.cause as FailureLike);
   }
   return 'terminal';
+}
+
+const SAFE_FAILURE_CODES = new Set([
+  'ABORT_ERR',
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+]);
+
+export function summarizeFailure(error: unknown): FailureSummary {
+  const metadata = failureMetadata(error);
+  const errorClass = classifyFailure(metadata);
+  if (metadata.statusCode !== undefined) {
+    return { errorClass, statusCode: metadata.statusCode, message: `Source request failed (HTTP ${metadata.statusCode})` };
+  }
+  if (metadata.code) {
+    return { errorClass, code: metadata.code, message: `Source request failed (${metadata.code})` };
+  }
+  if (metadata.name === 'AbortError') return { errorClass, message: 'Source request timed out' };
+  return { errorClass, message: 'Source request failed' };
+}
+
+function failureMetadata(error: unknown): FailureLike {
+  let current = error;
+  let statusCode: number | undefined;
+  let code: string | undefined;
+  let name: string | undefined;
+  const visited = new Set<object>();
+  for (let depth = 0; depth < 8 && typeof current === 'object' && current !== null; depth += 1) {
+    if (visited.has(current)) break;
+    visited.add(current);
+    const candidate = current as FailureLike;
+    if (
+      statusCode === undefined && typeof candidate.statusCode === 'number' &&
+      Number.isInteger(candidate.statusCode) && candidate.statusCode >= 100 && candidate.statusCode <= 599
+    ) statusCode = candidate.statusCode;
+    if (!code && typeof candidate.code === 'string' && SAFE_FAILURE_CODES.has(candidate.code)) code = candidate.code;
+    if (!name && candidate.name === 'AbortError') name = candidate.name;
+    current = candidate.cause;
+  }
+  return { statusCode, code, name };
 }
 
 function isRetryableFailure(error: FailureLike): boolean {

@@ -941,6 +941,32 @@ describeWithDatabase('manual reprocessing service', () => {
     })]);
   });
 
+  it('does not persist an arbitrary ingestion exception in a failed job', async () => {
+    const secret = 'client_secret=reprocessing-vendor-secret';
+    const service = new ReprocessingService({
+      pool,
+      sourceSystem: 'mock',
+      ingestion: { ingest: async () => { throw new Error(secret); } },
+    });
+    const [job] = await service.createJobs({
+      type: 'sales',
+      from: '2026-08-01T00:00:00.000Z',
+      to: '2026-08-02T00:00:00.000Z',
+    }, 'admin');
+
+    await service.runNext();
+
+    const persisted = await pool.query<{ status: string; error_message: string }>(
+      'select status, error_message from reprocessing_jobs where id = $1',
+      [job.id],
+    );
+    expect(persisted.rows).toEqual([{
+      status: 'FAILED',
+      error_message: 'Reprocessing worker failed',
+    }]);
+    expect(JSON.stringify(persisted.rows)).not.toContain(secret);
+  });
+
   it('audits a rejected retry with actor, IP, target, and result', async () => {
     const service = new ReprocessingService({
       pool,

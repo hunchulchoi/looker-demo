@@ -8,6 +8,8 @@
     "build": "tsc -p tsconfig.json && node scripts/copy-admin-assets.mjs",
     "start": "node dist/server.js",
     "test": "vitest run",
+    "test:docs": "bash tests/docs-smoke.sh",
+    "test:live-pg": "bash tests/live-pg.sh",
     "test:integration": "vitest run tests/db",
     "db:migrate": "tsx src/db/migrate.ts",
     "smoke": "bash tests/smoke.sh",

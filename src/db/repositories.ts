@@ -56,6 +56,12 @@ export interface IngestionRunResult {
   failed: number;
 }
 
+export interface PersistedFailureSummary {
+  statusCode?: number;
+  errorClass: 'retryable' | 'terminal';
+  message: string;
+}
+
 export class PageRepository {
   constructor(private readonly db: Queryable) {}
 
@@ -275,18 +281,15 @@ export class IngestionRepository {
     type: SourceDataType,
     query: { from: string; to: string; cursor?: string },
     attemptCount: number,
-    errorClass: 'retryable' | 'terminal',
-    error: unknown,
+    failure: PersistedFailureSummary,
   ): Promise<void> {
-    const statusCode = statusCodeOf(error);
-    const message = error instanceof Error ? error.message : 'Unknown ingestion failure';
     await this.pool.query(
       `insert into ingestion_failures (
         ingestion_run_id, source_system, data_type, requested_from, requested_to, cursor,
         attempt_count, status_code, error_class, error_message
       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
       [runId, sourceSystem, type, query.from, query.to, query.cursor ?? null, attemptCount,
-        statusCode ?? null, errorClass, message],
+        failure.statusCode ?? null, failure.errorClass, failure.message],
     );
   }
 
@@ -321,11 +324,4 @@ function asSourceRecordId(value: unknown): string | null {
   return typeof value === 'object' && value !== null && 'id' in value && typeof value.id === 'string'
     ? value.id
     : null;
-}
-
-function statusCodeOf(error: unknown): number | undefined {
-  return typeof error === 'object' && error !== null && 'statusCode' in error &&
-    typeof error.statusCode === 'number'
-    ? error.statusCode
-    : undefined;
 }

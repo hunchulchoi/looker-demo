@@ -13,8 +13,10 @@ if [[ ! "$project_name" =~ ^pos_scm_smoke_[a-z0-9][a-z0-9_-]{0,39}$ ]]; then
 fi
 evidence_dir="${SMOKE_EVIDENCE_DIR:-/tmp/pos-scm-smoke-evidence}"
 backup_dir="${SMOKE_BACKUP_DIR:-/tmp/pos-scm-smoke-backups-$$}"
+grafana_backup_dir="$(mktemp -d /tmp/pos-scm-smoke-grafana-backups.XXXXXX)"
 restore_database="pos_scm_restore_smoke_$$"
 login_headers=""
+grafana_backup_db=""
 
 free_port() {
   node -e 'const server=require("node:net").createServer(); server.listen(0,"127.0.0.1",()=>{process.stdout.write(String(server.address().port)); server.close()})'
@@ -91,6 +93,8 @@ capture_evidence_and_cleanup() {
   compose exec -T postgres dropdb --username postgres --if-exists "$restore_database" >/dev/null 2>&1 || true
   compose down --volumes --remove-orphans >/dev/null 2>&1 || true
   [[ -z "$login_headers" ]] || rm -f "$login_headers"
+  [[ -z "$grafana_backup_db" ]] || rm -f "$grafana_backup_db"
+  rm -rf -- "$grafana_backup_dir"
   if (( exit_code != 0 )); then
     printf 'Smoke evidence: %s\n' "$evidence_dir" >&2
   fi
@@ -98,7 +102,8 @@ capture_evidence_and_cleanup() {
 }
 trap capture_evidence_and_cleanup EXIT
 
-for required in Dockerfile docker-compose.yml scripts/backup.sh scripts/restore.sh; do
+for required in Dockerfile docker-compose.yml scripts/backup.sh scripts/restore.sh \
+  scripts/grafana-backup.sh scripts/grafana-restore.sh; do
   [[ -f "$required" ]] || fail "required deployment file is missing: ${required}"
 done
 
@@ -151,6 +156,37 @@ dashboard_count="$(curl --fail --silent --show-error --user "$GRAFANA_ADMIN_USER
 datasource_health="$(curl --fail --silent --show-error --user "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD" "$grafana_url/api/datasources/uid/pos-scm-postgres/health" | node -e 'let body=""; process.stdin.on("data", chunk => body += chunk).on("end", () => process.stdout.write(JSON.parse(body).status || ""))')"
 [[ "$datasource_health" == 'OK' ]] || fail "Grafana datasource health is ${datasource_health}"
 pass 'Grafana exposes one healthy datasource and five dashboards'
+
+grafana_user_response="$(curl --fail --silent --show-error \
+  --user "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD" \
+  --header 'content-type: application/json' \
+  --data '{"name":"DR Smoke User","email":"dr-smoke@example.test","login":"dr-smoke-user","password":"dr-smoke-password"}' \
+  "$grafana_url/api/admin/users")"
+grafana_user_id="$(printf '%s' "$grafana_user_response" | node -e 'let body="";process.stdin.on("data",c=>body+=c).on("end",()=>process.stdout.write(String(JSON.parse(body).id)))')"
+[[ "$grafana_user_id" =~ ^[0-9]+$ ]] || fail 'Grafana DR fixture user was not created'
+compose stop grafana >/dev/null
+grafana_backup_path="$(GRAFANA_BACKUP_DIR="$grafana_backup_dir" scripts/grafana-backup.sh)"
+[[ -s "$grafana_backup_path" ]] || fail 'Grafana state backup archive was not created'
+grafana_backup_db="$(mktemp)"
+tar -xOzf "$grafana_backup_path" grafana.db >"$grafana_backup_db"
+grep --text --fixed-strings --quiet 'dr-smoke-user' "$grafana_backup_db" || fail 'Grafana backup did not capture the fixture account'
+compose start grafana >/dev/null
+wait_for_http "$grafana_url/api/health"
+curl --fail --silent --show-error --request DELETE \
+  --user "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD" \
+  "$grafana_url/api/admin/users/$grafana_user_id" >/dev/null
+compose stop grafana >/dev/null
+if scripts/grafana-restore.sh "$grafana_backup_path" >/dev/null 2>&1; then
+  fail 'Grafana restore ran without the explicit --confirm flag'
+fi
+scripts/grafana-restore.sh --confirm "$grafana_backup_path"
+compose start grafana >/dev/null
+wait_for_http "$grafana_url/api/health"
+restored_grafana_login="$(curl --fail --silent --show-error \
+  --user "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD" \
+  "$grafana_url/api/users/$grafana_user_id" | node -e 'let body="";process.stdin.on("data",c=>body+=c).on("end",()=>process.stdout.write(String(JSON.parse(body).login)))')"
+[[ "$restored_grafana_login" == 'dr-smoke-user' ]] || fail 'Grafana state restore did not recover the fixture account'
+pass 'Grafana state backup restores persisted accounts'
 
 login_headers="$(mktemp)"
 curl --fail --silent --show-error --dump-header "$login_headers" \

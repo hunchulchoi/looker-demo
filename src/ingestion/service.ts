@@ -1,6 +1,5 @@
 import { z } from 'zod';
 
-import type { FailureLike } from './retry.js';
 import type { SourceAdapter, SourceQuery } from '../adapters/source.js';
 import {
   type IngestionRunResult,
@@ -10,7 +9,8 @@ import {
   type PageRepository,
 } from '../db/repositories.js';
 import type { SourceDataType, SourceRecord } from '../domain/types.js';
-import { classifyFailure, RetryExhaustedError, retry, type RetryOptions } from './retry.js';
+import { isIsoDateTimeWithOffset } from '../domain/timestamp.js';
+import { RetryExhaustedError, retry, summarizeFailure, type RetryOptions } from './retry.js';
 
 export interface IngestionRequest {
   type: SourceDataType;
@@ -39,31 +39,32 @@ export interface IngestionServiceOptions {
   retry?: RetryOptions;
 }
 
-const timestamp = z.string().refine((value) => !Number.isNaN(Date.parse(value)), 'Invalid timestamp');
+const nonBlankString = z.string().refine((value) => value.trim().length > 0, 'Blank string');
+const timestamp = z.string().refine(isIsoDateTimeWithOffset, 'Timestamp requires an explicit UTC offset');
 const sourceRecord = z.object({
-  id: z.string().min(1),
-  storeId: z.string().min(1),
+  id: nonBlankString,
+  storeId: nonBlankString,
   createdAt: timestamp,
   updatedAt: timestamp,
-  status: z.string().min(1),
+  status: nonBlankString,
   payload: z.unknown(),
 });
 const salePayload = z.object({
-  orderNumber: z.string().min(1),
+  orderNumber: nonBlankString,
   items: z.array(z.object({
-    productId: z.string().min(1), quantity: z.number().int(), unitPrice: z.number().int(), amount: z.number().int(),
+    productId: nonBlankString, quantity: z.number().int(), unitPrice: z.number().int(), amount: z.number().int(),
   })),
   grossAmount: z.number().int(),
   discountAmount: z.number().int(),
   netAmount: z.number().int(),
-  originalSaleId: z.string().min(1).optional(),
+  originalSaleId: nonBlankString.optional(),
   adjustmentKind: z.enum(['cancellation', 'partial_refund', 'negative_adjustment']).optional(),
 });
 const productionPayload = z.object({
-  productId: z.string().min(1), plannedQuantity: z.number().int(), actualQuantity: z.number().int(), wasteQuantity: z.number().int(),
+  productId: nonBlankString, plannedQuantity: z.number().int(), actualQuantity: z.number().int(), wasteQuantity: z.number().int(),
 });
 const discountPayload = z.object({
-  saleId: z.string().min(1), type: z.enum(['fixed', 'percentage', 'promotion']), amount: z.number().int(),
+  saleId: nonBlankString, type: z.enum(['fixed', 'percentage', 'promotion']), amount: z.number().int(),
 });
 
 export class IngestionService {
@@ -106,20 +107,17 @@ export class IngestionService {
         }
       } catch (error) {
         result.failed += 1;
-        errorMessage = error instanceof Error ? error.message : 'Unknown ingestion failure';
         const attempts = error instanceof RetryExhaustedError ? error.attempts : 1;
         const failure = error instanceof RetryExhaustedError ? error.cause : error;
-        const failureClass = classifyFailure(
-          typeof failure === 'object' && failure !== null ? failure as FailureLike : {},
-        );
+        const summary = summarizeFailure(failure);
+        errorMessage = summary.message;
         await this.options.repository.recordFailure(
           runId,
           this.options.sourceSystem,
           request.type,
           query,
           attempts,
-          failureClass,
-          error,
+          summary,
         );
         break;
       }
@@ -202,7 +200,7 @@ function parsePayload(type: SourceDataType, metadata: z.infer<typeof sourceRecor
 
 function sourceTimestamp(record: unknown): string | undefined {
   return typeof record === 'object' && record !== null && 'updatedAt' in record &&
-    typeof record.updatedAt === 'string' && !Number.isNaN(Date.parse(record.updatedAt))
+    isIsoDateTimeWithOffset(record.updatedAt)
     ? new Date(record.updatedAt).toISOString()
     : undefined;
 }
@@ -212,12 +210,12 @@ function rawRecordIdentity(record: unknown): RawRecordIdentity | undefined {
   const { id, createdAt, updatedAt } = record as Record<string, unknown>;
   // raw_records requires both a stable source ID and a valid source update time.
   // Records lacking either stay quarantined only; fabricating either would break idempotency.
-  if (typeof id !== 'string' || id.length === 0 || typeof updatedAt !== 'string' || Number.isNaN(Date.parse(updatedAt))) {
+  if (typeof id !== 'string' || id.trim().length === 0 || !isIsoDateTimeWithOffset(updatedAt)) {
     return undefined;
   }
   return {
     sourceRecordId: id,
-    sourceCreatedAt: typeof createdAt === 'string' && !Number.isNaN(Date.parse(createdAt)) ? createdAt : null,
+    sourceCreatedAt: isIsoDateTimeWithOffset(createdAt) ? createdAt : null,
     sourceUpdatedAt: updatedAt,
   };
 }

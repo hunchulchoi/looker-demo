@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { backoffMs, classifyFailure, retry } from '../../src/ingestion/retry.js';
+import { backoffMs, classifyFailure, retry, summarizeFailure } from '../../src/ingestion/retry.js';
 
 describe('ingestion retry policy', () => {
   it('classifies throttling as retryable and authentication as terminal', () => {
@@ -26,5 +26,30 @@ describe('ingestion retry policy', () => {
         { maxAttempts: 3, sleep: async () => undefined },
       ),
     ).rejects.toMatchObject({ attempts: 3, statusCode: 503 });
+  });
+
+  it('summarizes nested upstream failures without retaining arbitrary messages or codes', () => {
+    const cause = Object.assign(new Error('Authorization: Bearer vendor-secret-123'), {
+      statusCode: 503,
+      code: 'vendor-secret-456',
+    });
+    const wrapper = new Error('client_secret=vendor-secret-789', { cause });
+
+    expect(summarizeFailure(wrapper)).toEqual({
+      errorClass: 'retryable',
+      statusCode: 503,
+      message: 'Source request failed (HTTP 503)',
+    });
+    expect(JSON.stringify(summarizeFailure(wrapper))).not.toContain('vendor-secret');
+  });
+
+  it('retains only an allowlisted network code in a stable failure message', () => {
+    const error = Object.assign(new Error('socket contained api-key-secret'), { code: 'ECONNRESET' });
+
+    expect(summarizeFailure(error)).toEqual({
+      errorClass: 'retryable',
+      code: 'ECONNRESET',
+      message: 'Source request failed (ECONNRESET)',
+    });
   });
 });

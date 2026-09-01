@@ -7,6 +7,7 @@ POS 매출, SCM 생산, 할인 데이터가 어떻게 자동 수집·복구되�
 ## 1. 준비물
 
 - Docker Engine 24+ 또는 Docker Desktop와 Docker Compose v2
+- Bash 4+와 `curl` (`git clone`으로 새 호스트를 복구할 때는 Git도 필요)
 - 기본 포트 `3000`, `3001`
 - 최소 4 GB 메모리가 있는 로컬 시연 환경
 
@@ -86,7 +87,12 @@ docker compose stop
 docker compose up -d
 
 # 백업(기본 ./backups, 30일 보관)
-npm run backup
+scripts/backup.sh
+
+# Grafana 계정·설정 상태 백업(Grafana만 잠시 중지)
+docker compose stop grafana
+scripts/grafana-backup.sh
+docker compose start grafana
 ```
 
 `docker compose down` 역시 named volume을 보존하지만, `docker compose down --volumes`는 DB와 Grafana 데이터를 삭제하므로 운영에서 실행하지 마세요. 복구와 장애 대응은 [운영 매뉴얼](docs/operations.md)을 따릅니다.
@@ -95,14 +101,15 @@ npm run backup
 
 ```bash
 npm ci
-npm test
+bash tests/live-pg.sh
+npm run test:docs
 npm run build
-bash -n scripts/backup.sh scripts/restore.sh tests/smoke.sh
+bash -n scripts/*.sh tests/*.sh
 bash tests/smoke.sh
 git diff --check
 ```
 
-DB 통합 테스트는 `TEST_DATABASE_URL`이 있을 때 실행됩니다. `tests/smoke.sh`는 별도 Compose 프로젝트를 기동해 실제 PostgreSQL 통합, 90일 적재, 증분 추가, 재수집 멱등성, 재기동 복구, Grafana, 백업·임시 DB 복구를 검증한 뒤 자원을 정리합니다.
+`tests/live-pg.sh`는 격리된 PostgreSQL을 직접 기동해 생략 없는 전체 테스트를 실행합니다. `tests/smoke.sh`는 별도 Compose 프로젝트를 기동해 실제 PostgreSQL 통합, 90일 적재, 증분 추가, 재수집 멱등성, 재기동 복구, Grafana, PostgreSQL·Grafana 상태 백업/복구를 검증한 뒤 자원을 정리합니다.
 
 ## 6. 문서 지도
 
