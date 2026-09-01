@@ -81,6 +81,12 @@ describe('Grafana provisioning', () => {
     expect(migration).toMatch(/GRANT\s+SELECT\s+ON[\s\S]+v_dashboard_stores[\s\S]+v_quarantined_records_open[\s\S]+TO\s+grafanareader/i);
     expect(migration).not.toMatch(/GRANT\s+(?:INSERT|UPDATE|DELETE|ALL)/i);
   });
+
+  it('replaces the quarantine metadata view grant with the sanitized dashboard view', async () => {
+    const migration = await readFile(join(process.cwd(), 'db/migrations/009_quarantine_payload_summary.sql'), 'utf8');
+    expect(migration).toMatch(/REVOKE\s+ALL\s+ON\s+v_quarantined_records_open\s+FROM\s+grafanareader/i);
+    expect(migration).toMatch(/GRANT\s+SELECT\s+ON\s+v_quarantined_records_dashboard\s+TO\s+grafanareader/i);
+  });
 });
 
 describe('Grafana dashboards', () => {
@@ -119,7 +125,7 @@ describe('Grafana dashboards', () => {
 
   it('keeps panel SQL read-only and backed only by restricted analytics views', async () => {
     const forbidden = /\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL)\b/i;
-    const approvedRelations = /\b(?:v_sales_daily|v_production_daily|v_discounts_daily|v_overview_daily|v_ingestion_health|v_ingestion_health_snapshot|v_ingestion_runs_history|v_ingestion_failures_open|v_quarantined_records_open|v_reconciliation_mismatches|v_reprocessing_jobs_status)\b/i;
+    const approvedRelations = /\b(?:v_sales_daily|v_production_daily|v_discounts_daily|v_overview_daily|v_ingestion_health|v_ingestion_health_snapshot|v_ingestion_runs_history|v_ingestion_failures_open|v_quarantined_records_dashboard|v_reconciliation_mismatches|v_reprocessing_jobs_status)\b/i;
     const forbiddenRelations = /\b(?:ingestion_runs|ingestion_failures|quarantined_records|reconciliation_results|reprocessing_jobs)\b/i;
 
     for (const { dashboard } of await loadDashboards()) {
@@ -132,6 +138,16 @@ describe('Grafana dashboards', () => {
         }
       }
     }
+  });
+
+  it('shows only the sanitized quarantine payload summary', async () => {
+    const operations = (await loadDashboards()).find(({ file }) => file === 'operations.json')!.dashboard;
+    const quarantine = flattenPanels(operations.panels).find(({ title }) => title === '격리 레코드 현황');
+    const sql = quarantine?.targets?.[0]?.rawSql;
+
+    expect(sql).toContain('payload_summary AS "페이로드 요약"');
+    expect(sql).toContain('v_quarantined_records_dashboard');
+    expect(sql).not.toMatch(/payload::|->|jsonb_/i);
   });
 
   it('keeps current health snapshots independent of the selected historical time range', async () => {

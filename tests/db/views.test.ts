@@ -251,4 +251,56 @@ describe('analytics views', () => {
       await pool.end();
     }
   });
+
+  itWithDatabase('exposes bounded quarantine structure summaries without payload keys or values', async () => {
+    const { runMigrations } = await import('../../src/db/migrate.js');
+    const schema = 'analytics_views_quarantine_summary';
+    const pool = new Pool({ connectionString: databaseUrl!, options: `-c search_path=${schema}` });
+
+    try {
+      await pool.query(`drop schema if exists ${schema} cascade`);
+      await pool.query(`create schema ${schema}`);
+      await runMigrations(pool);
+      await pool.query(`
+        insert into quarantined_records (
+          source_system, data_type, source_record_id, payload, reason
+        ) values
+          ('mock', 'sales', 'quarantine-object',
+           '{"cardNumber":"4111111111111111","cvv":"123","email":"secret@example.com","accessToken":"tok_secret_987","customerId":"customer-42"}',
+           'schema mismatch'),
+          ('mock', 'sales', 'quarantine-array', '["PAN-5555444433331111","CVV-999","private-token"]', 'array mismatch'),
+          ('mock', 'sales', 'quarantine-string', to_jsonb(repeat('secret-token-value', 1000)), 'string mismatch'),
+          ('mock', 'sales', 'quarantine-number', '424242'::jsonb, 'number mismatch'),
+          ('mock', 'sales', 'quarantine-boolean', 'true'::jsonb, 'boolean mismatch'),
+          ('mock', 'sales', 'quarantine-null', 'null'::jsonb, 'null mismatch');
+      `);
+
+      const result = await pool.query<{ source_record_id: string; payload_summary: string }>(`
+        select source_record_id, payload_summary
+        from v_quarantined_records_dashboard
+        order by source_record_id
+      `);
+      expect(result.rows).toEqual([
+        { source_record_id: 'quarantine-array', payload_summary: '배열 · 3개 항목' },
+        { source_record_id: 'quarantine-boolean', payload_summary: '불리언' },
+        { source_record_id: 'quarantine-null', payload_summary: 'null' },
+        { source_record_id: 'quarantine-number', payload_summary: '숫자' },
+        { source_record_id: 'quarantine-object', payload_summary: '객체 · 5개 필드' },
+        { source_record_id: 'quarantine-string', payload_summary: '문자열 · 256자 이상' },
+      ]);
+
+      const rendered = result.rows.map(({ payload_summary }) => payload_summary).join(' ');
+      for (const sensitive of [
+        '4111111111111111', '123', 'secret@example.com', 'tok_secret_987', 'customer-42',
+        'cardNumber', 'cvv', 'email', 'accessToken', 'customerId', 'PAN-5555444433331111',
+        'CVV-999', 'private-token', 'secret-token-value',
+      ]) {
+        expect(rendered).not.toContain(sensitive);
+      }
+      expect(result.rows.every(({ payload_summary }) => payload_summary.length <= 32)).toBe(true);
+    } finally {
+      await pool.query(`drop schema if exists ${schema} cascade`);
+      await pool.end();
+    }
+  });
 });
