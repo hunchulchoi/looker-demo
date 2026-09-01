@@ -28,6 +28,15 @@ export type PersistedRecord =
 
 export type PersistOutcome = 'inserted' | 'updated' | 'unchanged';
 
+export class ReprocessingLeaseLostError extends Error {
+  readonly code = 'REPROCESSING_LEASE_LOST';
+
+  constructor() {
+    super('Reprocessing worker lease is no longer owned by this worker');
+    this.name = 'ReprocessingLeaseLostError';
+  }
+}
+
 export interface IngestionRunInput {
   runType: 'automatic' | 'manual';
   dataType: SourceDataType;
@@ -49,6 +58,20 @@ export interface IngestionRunResult {
 
 export class PageRepository {
   constructor(private readonly db: Queryable) {}
+
+  async assertReprocessingLease(
+    jobId: number,
+    workerId: string,
+    fencingToken: number,
+    leaseExpiresAt: Date,
+  ): Promise<void> {
+    const result = await this.db.query(`
+      update reprocessing_jobs set lease_expires_at = $4
+      where id = $1 and worker_id = $2 and fencing_token = $3 and status = 'RUNNING'
+      returning id
+    `, [jobId, workerId, fencingToken, leaseExpiresAt]);
+    if (result.rowCount !== 1) throw new ReprocessingLeaseLostError();
+  }
 
   async saveRaw(
     type: SourceDataType,
@@ -233,7 +256,8 @@ export class IngestionRepository {
     await this.pool.query(
       `update ingestion_runs set completed_at = now(), status = $2,
         received_count = $3, inserted_count = $4, updated_count = $5, unchanged_count = $6,
-        quarantined_count = $7, failed_count = $8, error_message = $9 where id = $1`,
+        quarantined_count = $7, failed_count = $8, error_message = $9
+       where id = $1 and status = 'RUNNING'`,
       [runId, status, result.received, result.inserted, result.updated, result.unchanged,
         result.quarantined, result.failed, errorMessage ?? null],
     );

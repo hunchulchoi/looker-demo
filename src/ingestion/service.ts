@@ -19,6 +19,7 @@ export interface IngestionRequest {
   storeId?: string;
   mode: 'automatic' | 'manual';
   reprocessingJobId?: number;
+  beforePageCommit?: (page: PageRepository) => Promise<void>;
   onPageCommitted?: (totals: IngestionResult, page: IngestionPageProgress) => Promise<void>;
   shouldContinue?: () => Promise<boolean>;
 }
@@ -87,9 +88,10 @@ export class IngestionService {
       const query: SourceQuery = { from, to: request.to, storeId: request.storeId, cursor };
       try {
         const fetched = await retry(() => this.options.adapter.fetchPage(request.type, query), this.options.retry);
-        const committed = await this.options.repository.withPageTransaction((page) =>
-          this.persistPage(page, runId, request.type, fetched.value.items, fetched.value.nextCursor),
-        );
+        const committed = await this.options.repository.withPageTransaction(async (page) => {
+          await request.beforePageCommit?.(page);
+          return this.persistPage(page, runId, request.type, fetched.value.items, fetched.value.nextCursor);
+        });
         add(result, committed.result);
         await request.onPageCommitted?.({ ...result }, {
           hasMore: fetched.value.nextCursor !== null,

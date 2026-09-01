@@ -1,0 +1,2 @@
+ALTER TABLE reprocessing_jobs
+  ADD COLUMN IF NOT EXISTS fencing_token BIGINT NOT NULL DEFAULT 0;

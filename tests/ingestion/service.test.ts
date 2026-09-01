@@ -135,6 +135,55 @@ describe('incremental ingestion service', () => {
     expect(adapter.queries).toHaveLength(1);
   });
 
+  itWithDatabase('checks the worker fence inside each page transaction before persisting records', async () => {
+    const adapter = new PagedSalesAdapter([
+      { items: [firstSale], nextCursor: 'cursor-1' },
+      { items: [secondSale], nextCursor: null },
+    ]);
+    const service = new IngestionService({
+      adapter, repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+    let checks = 0;
+
+    const result = await service.ingest({
+      type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T02:00:00Z', mode: 'manual',
+      beforePageCommit: async () => {
+        checks += 1;
+        if (checks === 2) throw new Error('WORKER_LEASE_LOST');
+      },
+    } as never);
+
+    expect(checks).toBe(2);
+    expect(result).toMatchObject({ inserted: 1, failed: 1 });
+    await expect(pool!.query('select source_record_id from sales order by id')).resolves.toMatchObject({
+      rows: [{ source_record_id: 'sale-1' }],
+    });
+  });
+
+  itWithDatabase('does not overwrite a run terminalized by lease recovery after page commit', async () => {
+    const adapter = new PagedSalesAdapter([{ items: [firstSale], nextCursor: null }]);
+    const service = new IngestionService({
+      adapter, repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    await service.ingest({
+      type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T02:00:00Z', mode: 'manual',
+      onPageCommitted: async () => {
+        await pool!.query(`
+          update ingestion_runs set status = 'FAILED', completed_at = now(),
+            error_message = 'Worker lease expired before completion'
+          where status = 'RUNNING'
+        `);
+      },
+    });
+
+    await expect(pool!.query('select status, error_message from ingestion_runs')).resolves.toMatchObject({
+      rows: [{ status: 'FAILED', error_message: 'Worker lease expired before completion' }],
+    });
+  });
+
   itWithDatabase('does not advance the checkpoint when a later page transaction fails', async () => {
     const adapter = new PagedSalesAdapter([
       { items: [firstSale], nextCursor: 'cursor-1' },

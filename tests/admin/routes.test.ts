@@ -66,6 +66,7 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(script.body).toContain("'%에서 취소'");
     expect(script.body).toContain('data.activeJobs');
     expect(script.body).toContain("'&offset='");
+    expect(script.body).toContain("'&status=' + encodeURIComponent(activeFilter)");
     expect(stylesheet.body).not.toContain('@keyframes progress-slide');
   });
 
@@ -289,6 +290,21 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(response.json().jobs.map((job: { id: number }) => job.id)).toEqual([25, 24, 23, 22, 21]);
     expect(response.json().activeJobs.map((job: { id: number }) => job.id)).toEqual([1]);
     expect(response.json().page).toEqual({ limit: 5, offset: 5, total: 30, hasMore: true, nextCursor: 21 });
+
+    const filtered = await app.inject({
+      method: 'GET',
+      url: '/admin/api/reprocessing?limit=5&offset=5&status=SUCCEEDED',
+      headers: { cookie },
+    });
+    expect(filtered.statusCode).toBe(200);
+    expect(filtered.json().jobs.map((job: { id: number }) => job.id)).toEqual([25, 24, 23, 22, 21]);
+    expect(filtered.json().activeJobs.map((job: { id: number }) => job.id)).toEqual([1]);
+    expect(filtered.json().page).toEqual({ limit: 5, offset: 5, total: 29, hasMore: true, nextCursor: 21 });
+
+    const invalid = await app.inject({
+      method: 'GET', url: '/admin/api/reprocessing?status=NOT_A_STATUS', headers: { cookie },
+    });
+    expect(invalid.statusCode).toBe(400);
   });
 
   async function login() {

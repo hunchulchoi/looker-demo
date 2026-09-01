@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Pool } from 'pg';
 
+import { IngestionRepository } from '../../src/db/repositories.js';
 import type { IngestionRequest, IngestionResult } from '../../src/ingestion/service.js';
+import { IngestionService } from '../../src/ingestion/service.js';
 import {
   ReprocessingConflictError,
   ReprocessingService,
@@ -33,7 +35,7 @@ describeWithDatabase('manual reprocessing service', () => {
 
   beforeEach(async () => {
     await pool.query(`
-      truncate table audit_logs, reconciliation_results, reprocessing_jobs,
+      truncate table audit_logs, reconciliation_results, reprocessing_jobs, raw_records, sales,
         ingestion_runs, ingestion_failures, quarantined_records restart identity cascade
     `);
   });
@@ -280,6 +282,186 @@ describeWithDatabase('manual reprocessing service', () => {
     expect(cancellation.rows).toEqual([{ result: 'CANCELLED' }]);
   });
 
+  it('periodically recovers a lease that expires after startup, closes its orphan run, and stops its timer', async () => {
+    let now = Date.now();
+    let calls = 0;
+    const scheduler = new FakeScheduler();
+    const job = await pool.query<{ id: string }>(`
+      insert into reprocessing_jobs (
+        job_type, data_type, requested_from, requested_to, status, requested_by, started_at,
+        worker_id, lease_expires_at
+      ) values (
+        'MANUAL', 'sales', '2026-08-01', '2026-08-02', 'RUNNING', 'admin', $1,
+        'orphan-worker', $2
+      ) returning id
+    `, [new Date(now - 10_000), new Date(now + 5_000)]);
+    await pool.query(`
+      insert into ingestion_runs (
+        run_type, data_type, source_system, status, requested_from, requested_to,
+        reprocessing_job_id, started_at
+      ) values ('MANUAL', 'sales', 'mock', 'RUNNING', '2026-08-01', '2026-08-02', $1, $2)
+    `, [job.rows[0].id, new Date(now - 10_000)]);
+    const service = new ReprocessingService({
+      pool, sourceSystem: 'mock', ingestion: { ingest: async () => { calls += 1; return emptyResult(); } },
+      clock: () => new Date(now), recoveryIntervalMs: 1_000, scheduler,
+    } as never);
+
+    await service.start();
+    expect(calls).toBe(0);
+    expect(scheduler.pending).toBe(1);
+
+    now += 6_000;
+    await scheduler.runNext();
+
+    await expect(service.get(Number(job.rows[0].id))).resolves.toMatchObject({ status: 'SUCCEEDED' });
+    await expect(pool.query(`
+      select status, completed_at is not null as completed from ingestion_runs
+      where reprocessing_job_id = $1
+    `, [job.rows[0].id])).resolves.toMatchObject({
+      rows: [{ status: 'FAILED', completed: true }],
+    });
+    expect(calls).toBe(1);
+
+    await service.stop();
+    expect(scheduler.pending).toBe(0);
+  });
+
+  it('closes a persisted RUNNING ingestion run whose linked job is already terminal', async () => {
+    const scheduler = new FakeScheduler();
+    const job = await pool.query<{ id: string }>(`
+      insert into reprocessing_jobs (
+        job_type, data_type, requested_from, requested_to, status, requested_by, completed_at
+      ) values ('MANUAL', 'production', '2026-08-01', '2026-08-02', 'SUCCEEDED', 'admin', now())
+      returning id
+    `);
+    await pool.query(`
+      insert into ingestion_runs (
+        run_type, data_type, source_system, status, requested_from, requested_to, reprocessing_job_id
+      ) values ('MANUAL', 'production', 'mock', 'RUNNING', '2026-08-01', '2026-08-02', $1)
+    `, [job.rows[0].id]);
+    const service = new ReprocessingService({
+      pool, sourceSystem: 'mock', scheduler,
+      ingestion: { ingest: async () => emptyResult() },
+    } as never);
+
+    await service.start();
+
+    await expect(pool.query(`
+      select status, completed_at is not null as completed from ingestion_runs
+      where reprocessing_job_id = $1
+    `, [job.rows[0].id])).resolves.toMatchObject({
+      rows: [{ status: 'FAILED', completed: true }],
+    });
+    await service.stop();
+  });
+
+  it('fences an expired worker inside the next page transaction after lease takeover', async () => {
+    let now = Date.now();
+    const secondFetchStarted = deferred();
+    const releaseSecondFetch = deferred();
+    let fetchCount = 0;
+    const records = [
+      {
+        id: 'sale-fence-1', storeId: 'store-gangnam', createdAt: '2026-08-01T00:10:00Z',
+        updatedAt: '2026-08-01T00:10:00Z', status: 'completed',
+        payload: { orderNumber: 'ORD-1', items: [], grossAmount: 1000, discountAmount: 0, netAmount: 1000 },
+      },
+      {
+        id: 'sale-fence-2', storeId: 'store-gangnam', createdAt: '2026-08-01T00:20:00Z',
+        updatedAt: '2026-08-01T00:20:00Z', status: 'completed',
+        payload: { orderNumber: 'ORD-2', items: [], grossAmount: 2000, discountAmount: 0, netAmount: 2000 },
+      },
+    ];
+    const ingestion = new IngestionService({
+      adapter: {
+        fetchPage: async () => {
+          fetchCount += 1;
+          if (fetchCount === 1) return { items: [records[0]], nextCursor: 'next' };
+          secondFetchStarted.resolve();
+          await releaseSecondFetch.promise;
+          return { items: [records[1]], nextCursor: null };
+        },
+      },
+      repository: new IngestionRepository(pool), sourceSystem: 'mock', overlapMinutes: 0,
+      retry: { sleep: async () => undefined },
+    });
+    const oldWorker = new ReprocessingService({
+      pool, ingestion, sourceSystem: 'mock', workerId: 'old-worker', leaseMs: 100,
+      clock: () => new Date(now), scheduler: new FakeScheduler(),
+    } as never);
+    const [job] = await oldWorker.createJobs({
+      type: 'sales', from: '2026-08-01T00:00:00Z', to: '2026-08-01T01:00:00Z',
+      storeId: 'store-gangnam',
+    }, 'admin');
+
+    const oldRun = oldWorker.runNext();
+    await secondFetchStarted.promise;
+    now += 1_000;
+
+    const newWorkerStarted = deferred();
+    const releaseNewWorker = deferred();
+    const newWorker = new ReprocessingService({
+      pool, sourceSystem: 'mock', workerId: 'new-worker', leaseMs: 100,
+      clock: () => new Date(now), scheduler: new FakeScheduler(),
+      ingestion: {
+        ingest: async () => {
+          newWorkerStarted.resolve();
+          await releaseNewWorker.promise;
+          return emptyResult();
+        },
+      },
+    } as never);
+    const takeover = newWorker.start();
+    await newWorkerStarted.promise;
+
+    releaseSecondFetch.resolve();
+    await oldRun;
+
+    await expect(pool.query('select source_record_id from sales order by id')).resolves.toMatchObject({
+      rows: [{ source_record_id: 'sale-fence-1' }],
+    });
+    await expect(serviceStatus(pool, job.id)).resolves.toBe('RUNNING');
+
+    releaseNewWorker.resolve();
+    await takeover;
+    await expect(serviceStatus(pool, job.id)).resolves.toBe('SUCCEEDED');
+    await Promise.all([oldWorker.stop(), newWorker.stop()]);
+  });
+
+  it('heartbeats a running lease while ingestion is waiting on the source', async () => {
+    let now = Date.now();
+    const scheduler = new FakeScheduler();
+    const started = deferred();
+    const release = deferred();
+    const service = new ReprocessingService({
+      pool, sourceSystem: 'mock', workerId: 'heartbeat-worker', leaseMs: 300,
+      clock: () => new Date(now), scheduler,
+      ingestion: {
+        ingest: async () => {
+          started.resolve();
+          await release.promise;
+          return emptyResult();
+        },
+      },
+    } as never);
+    const [job] = await service.createJobs({
+      type: 'discounts', from: '2026-08-01', to: '2026-08-02',
+    }, 'admin');
+
+    const running = service.runNext();
+    await started.promise;
+    const before = await leaseExpiry(pool, job.id);
+    now += 100;
+    await scheduler.runNext();
+    const after = await leaseExpiry(pool, job.id);
+
+    expect(after.getTime()).toBeGreaterThan(before.getTime());
+    release.resolve();
+    await running;
+    await service.stop();
+    expect(scheduler.pending).toBe(0);
+  });
+
   it('updates counters after each committed page and cancels before the next page', async () => {
     const firstPageCommitted = deferred();
     const allowCancellationCheck = deferred();
@@ -442,12 +624,24 @@ describeWithDatabase('manual reprocessing service', () => {
     await pool.query(`
       insert into quarantined_records (
         ingestion_run_id, source_system, data_type, source_record_id, payload, reason
-      ) values ($1, 'mock', 'sales', 'bad-sale', $2::jsonb, 'invalid payload')
+      ) values
+        ($1, 'mock', 'sales', 'bad-sale', $2::jsonb, 'invalid payload'),
+        ($1, 'mock', 'sales', 'array-sale', $3::jsonb, 'invalid payload'),
+        ($1, 'mock', 'sales', 'string-sale', $4::jsonb, 'invalid payload')
     `, [run.rows[0].id, JSON.stringify({
       customerEmail: 'person@example.com', pan: '4111111111111111', cvv: '123',
       bankAccount: '100-200-300', residentRegistrationNumber: '900101-1234567',
-      nested: { cardToken: 'secret-token' }, amount: 1000, status: 'invalid',
-    })]);
+      nested: { cardToken: 'secret-token' }, status: 'invalid',
+      payload: {
+        orderNumber: '4111111111111111', grossAmount: 1000, discountAmount: 100, netAmount: 900,
+        items: [
+          { productId: '100-200-300', quantity: 2, unitPrice: 500, amount: 1000, cvv: '123' },
+          '4111111111111111', ['123'], { quantity: '900101-1234567' },
+        ],
+        payload: ['secret-token'],
+      },
+    }), JSON.stringify(['4111111111111111', '123', { payload: ['secret-token'] }]),
+    JSON.stringify('900101-1234567')]);
     await pool.query(`update reprocessing_jobs set error_message = $2 where id = $1`, [
       job.rows[0].id,
       'supplier rejected customer person@example.com account 100-200-300',
@@ -455,12 +649,19 @@ describeWithDatabase('manual reprocessing service', () => {
 
     const errors = await service.errors(Number(job.rows[0].id));
 
-    expect(errors[0].payload).toEqual({
-      amount: 1000,
-      status: 'invalid',
+    expect(errors.map((error) => error.payload)).toContainEqual({
+      payload: {
+        grossAmount: 1000, discountAmount: 100, netAmount: 900,
+        items: [{ quantity: 2, unitPrice: 500, amount: 1000 }],
+      },
     });
-    expect(errors[0]).not.toHaveProperty('source_record_id');
-    expect(errors[0].message).toBe('원본 레코드가 스키마 검증을 통과하지 못했습니다.');
+    const serialized = JSON.stringify(errors);
+    for (const secret of [
+      '4111111111111111', '123', '100-200-300', '900101-1234567',
+      'person@example.com', 'secret-token',
+    ]) expect(serialized).not.toContain(secret);
+    expect(errors.every((error) => !('source_record_id' in error))).toBe(true);
+    expect(errors.every((error) => error.message === '원본 레코드가 스키마 검증을 통과하지 못했습니다.')).toBe(true);
     await expect(service.get(Number(job.rows[0].id))).resolves.toMatchObject({
       errorMessage: '재수집 작업 처리 중 오류가 발생했습니다.',
     });
@@ -483,15 +684,57 @@ describeWithDatabase('manual reprocessing service', () => {
     const first = await service.listPage({ limit: 5, offset: 0 });
     const offsetPage = await service.listPage({ limit: 5, offset: 5 });
     const cursorPage = await service.listPage({ limit: 5, cursor: first.nextCursor! });
+    const succeeded = await service.listPage({ limit: 5, status: 'SUCCEEDED' } as never);
 
     expect(first.jobs.map((job) => job.id)).toEqual([30, 29, 28, 27, 26]);
     expect(first.activeJobs.map((job) => job.id)).toEqual([1]);
     expect(first).toMatchObject({ total: 30, hasMore: true, nextCursor: 26 });
     expect(offsetPage.jobs.map((job) => job.id)).toEqual([25, 24, 23, 22, 21]);
     expect(cursorPage.jobs.map((job) => job.id)).toEqual([25, 24, 23, 22, 21]);
+    expect(succeeded.jobs.map((job) => job.id)).toEqual([30, 29, 28, 27, 26]);
+    expect(succeeded).toMatchObject({ total: 29, hasMore: true });
+    expect(succeeded.activeJobs.map((job) => job.id)).toEqual([1]);
   });
 });
 
 function emptyResult(): IngestionResult {
   return { received: 0, inserted: 0, updated: 0, unchanged: 0, quarantined: 0, failed: 0 };
+}
+
+async function serviceStatus(pool: Pool, jobId: number): Promise<string> {
+  const result = await pool.query<{ status: string }>('select status from reprocessing_jobs where id = $1', [jobId]);
+  return result.rows[0].status;
+}
+
+async function leaseExpiry(pool: Pool, jobId: number): Promise<Date> {
+  const result = await pool.query<{ lease_expires_at: Date }>(
+    'select lease_expires_at from reprocessing_jobs where id = $1', [jobId],
+  );
+  return result.rows[0].lease_expires_at;
+}
+
+class FakeScheduler {
+  private sequence = 0;
+  private readonly tasks = new Map<number, () => void | Promise<void>>();
+
+  readonly setTimeout = (callback: () => void | Promise<void>, _milliseconds: number): number => {
+    const id = ++this.sequence;
+    this.tasks.set(id, callback);
+    return id;
+  };
+
+  readonly clearTimeout = (id: unknown): void => {
+    this.tasks.delete(Number(id));
+  };
+
+  get pending(): number {
+    return this.tasks.size;
+  }
+
+  async runNext(): Promise<void> {
+    const next = this.tasks.entries().next().value as [number, () => void | Promise<void>] | undefined;
+    if (!next) throw new Error('No scheduled task');
+    this.tasks.delete(next[0]);
+    await next[1]();
+  }
 }

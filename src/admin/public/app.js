@@ -198,7 +198,9 @@
       historyWrap.hidden = true;
     }
     try {
-      var data = await api('/admin/api/reprocessing?limit=' + PAGE_LIMIT + '&offset=' + pageOffset);
+      var listUrl = '/admin/api/reprocessing?limit=' + PAGE_LIMIT + '&offset=' + pageOffset;
+      if (activeFilter !== 'all') listUrl += '&status=' + encodeURIComponent(activeFilter);
+      var data = await api(listUrl);
       jobs = data.jobs;
       currentActiveJobs = data.activeJobs || jobs.filter(function (job) {
         return ['PENDING', 'RUNNING', 'CANCEL_REQUESTED'].includes(job.status);
@@ -292,7 +294,7 @@
 
   function renderHistory() {
     historyBody.replaceChildren();
-    var filtered = jobs.filter(function (job) { return activeFilter === 'all' || job.status === activeFilter; });
+    var filtered = jobs;
     historyEmpty.hidden = filtered.length !== 0;
     historyWrap.hidden = filtered.length === 0;
     filtered.forEach(function (job) {
@@ -447,12 +449,13 @@
     var button = event.target.closest('button[data-filter]');
     if (!button) return;
     activeFilter = button.dataset.filter;
+    pageOffset = 0;
     document.querySelectorAll('.filter-tab').forEach(function (tab) {
       var selected = tab === button;
       tab.classList.toggle('active', selected);
       tab.setAttribute('aria-pressed', selected ? 'true' : 'false');
     });
-    renderHistory();
+    void loadJobs(true);
   }
 
   function metricGrid(job) {

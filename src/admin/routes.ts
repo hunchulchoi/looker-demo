@@ -54,6 +54,7 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
   };
   if (options.runInBackground !== false) {
     app.addHook('onListen', async () => options.service.start());
+    app.addHook('onClose', async () => options.service.stop());
   }
 
   app.get('/admin', async (_request, reply) => reply
@@ -137,6 +138,9 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
       limit: z.coerce.number().int().positive().max(100).optional(),
       offset: z.coerce.number().int().nonnegative().optional(),
       cursor: z.coerce.number().int().positive().optional(),
+      status: z.enum([
+        'PENDING', 'RUNNING', 'SUCCEEDED', 'PARTIAL', 'FAILED', 'CANCEL_REQUESTED', 'CANCELLED',
+      ]).optional(),
     }).strict()
       .safeParse(request.query);
     if (!query.success || (query.data.cursor !== undefined && (query.data.offset ?? 0) > 0)) {

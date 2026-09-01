@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 
 import type { IngestionPageProgress, IngestionRequest, IngestionResult } from '../ingestion/service.js';
+import type { PageRepository } from '../db/repositories.js';
 import type { SourceDataType } from '../domain/types.js';
 
 const MAX_JOB_MILLISECONDS = 31 * 24 * 60 * 60 * 1_000;
@@ -74,6 +75,14 @@ interface ReprocessingServiceOptions {
   sourceSystem: string;
   workerId?: string;
   leaseMs?: number;
+  clock?: () => Date;
+  recoveryIntervalMs?: number;
+  scheduler?: ReprocessingScheduler;
+}
+
+interface ReprocessingScheduler {
+  setTimeout(callback: () => void | Promise<void>, milliseconds: number): unknown;
+  clearTimeout(handle: unknown): void;
 }
 
 interface JobRow {
@@ -100,6 +109,11 @@ interface JobRow {
   lease_expires_at: Date | null;
   processed_pages: number;
   progress_percent: number;
+  fencing_token: string;
+}
+
+interface ClaimedJob extends ReprocessingJob {
+  fencingToken: number;
 }
 
 export class ReprocessingConflictError extends Error {
@@ -135,13 +149,24 @@ export class ReprocessingStateError extends Error {
 export class ReprocessingService {
   private readonly workerId: string;
   private readonly leaseMs: number;
+  private readonly clock: () => Date;
+  private readonly recoveryIntervalMs: number;
+  private readonly scheduler: ReprocessingScheduler;
   private startupPromise?: Promise<void>;
   private drainPromise?: Promise<void>;
+  private recoveryPromise?: Promise<void>;
+  private recoveryTimer?: unknown;
+  private readonly heartbeatTimers = new Set<unknown>();
   private drainRequested = false;
+  private stopped = false;
 
   constructor(private readonly options: ReprocessingServiceOptions) {
     this.workerId = options.workerId ?? `worker-${process.pid}-${Math.random().toString(36).slice(2)}`;
     this.leaseMs = options.leaseMs ?? 15 * 60_000;
+    this.clock = options.clock ?? (() => new Date());
+    this.recoveryIntervalMs = Math.max(10, Math.min(60_000,
+      options.recoveryIntervalMs ?? Math.floor(this.leaseMs / 3)));
+    this.scheduler = options.scheduler ?? defaultScheduler;
   }
 
   async auditAttempt(input: {
@@ -159,9 +184,24 @@ export class ReprocessingService {
 
   start(): Promise<void> {
     if (!this.startupPromise) {
-      this.startupPromise = this.recoverStaleJobs().then(() => this.enqueue());
+      this.startupPromise = (async () => {
+        await this.recoverStaleJobs();
+        this.scheduleRecovery();
+        await this.enqueue();
+      })();
     }
     return this.startupPromise;
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.recoveryTimer !== undefined) {
+      this.scheduler.clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = undefined;
+    }
+    for (const timer of this.heartbeatTimers) this.scheduler.clearTimeout(timer);
+    this.heartbeatTimers.clear();
+    await this.recoveryPromise?.catch(() => undefined);
   }
 
   enqueue(): Promise<void> {
@@ -175,6 +215,26 @@ export class ReprocessingService {
       })().finally(() => { this.drainPromise = undefined; });
     }
     return this.drainPromise;
+  }
+
+  private scheduleRecovery(): void {
+    if (this.stopped || this.recoveryTimer !== undefined) return;
+    this.recoveryTimer = this.scheduler.setTimeout(async () => {
+      this.recoveryTimer = undefined;
+      if (this.stopped) return;
+      this.recoveryPromise = (async () => {
+        await this.recoverStaleJobs();
+        await this.enqueue();
+      })();
+      try {
+        await this.recoveryPromise;
+      } catch {
+        // A later bounded scan retries transient recovery failures.
+      } finally {
+        this.recoveryPromise = undefined;
+        this.scheduleRecovery();
+      }
+    }, this.recoveryIntervalMs);
   }
 
   async createJobs(request: ReprocessingRequest, actor: string): Promise<ReprocessingJob[]> {
@@ -255,7 +315,8 @@ export class ReprocessingService {
     }
   }
 
-  private async runClaimed(claimed: ReprocessingJob): Promise<void> {
+  private async runClaimed(claimed: ClaimedJob): Promise<void> {
+    const stopHeartbeat = this.startLeaseHeartbeat(claimed);
     try {
       const result = await this.options.ingestion.ingest({
         type: claimed.type,
@@ -264,16 +325,19 @@ export class ReprocessingService {
         storeId: claimed.storeId ?? undefined,
         mode: 'manual',
         reprocessingJobId: claimed.id,
+        beforePageCommit: async (page) => this.assertPageLease(page, claimed),
         onPageCommitted: async (counts, page) => this.updateCounters(claimed, counts, page),
-        shouldContinue: async () => (await this.statusOf(claimed.id)) !== 'CANCEL_REQUESTED',
+        shouldContinue: async () => this.renewLease(claimed),
       });
       const processed = result.inserted + result.updated + result.unchanged + result.quarantined;
       const status: ReprocessingStatus = result.failed > 0
         ? (processed > 0 ? 'PARTIAL' : 'FAILED')
         : result.quarantined > 0 ? 'PARTIAL' : 'SUCCEEDED';
-      await this.finish(claimed.id, status, result);
+      await this.finish(claimed, status, result);
     } catch (error) {
-      await this.finishFailure(claimed.id, error);
+      await this.finishFailure(claimed, error);
+    } finally {
+      stopHeartbeat();
     }
   }
 
@@ -389,23 +453,29 @@ export class ReprocessingService {
     return (await this.listPage({ limit })).jobs;
   }
 
-  async listPage(input: { limit?: number; offset?: number; cursor?: number } = {}): Promise<ReprocessingPage> {
+  async listPage(input: {
+    limit?: number; offset?: number; cursor?: number; status?: ReprocessingStatus;
+  } = {}): Promise<ReprocessingPage> {
     const limit = Math.max(1, Math.min(100, input.limit ?? 25));
     const offset = input.cursor === undefined ? Math.max(0, input.offset ?? 0) : 0;
     const cursor = input.cursor ?? null;
+    const status = input.status ?? null;
     const [history, active, count] = await Promise.all([
       this.options.pool.query<JobRow>(`
         select * from reprocessing_jobs
-        where ($1::bigint is null or id < $1)
+        where ($1::bigint is null or id < $1) and ($2::text is null or status = $2)
         order by id desc
-        limit $2 offset $3
-      `, [cursor, limit + 1, offset]),
+        limit $3 offset $4
+      `, [cursor, status, limit + 1, offset]),
       this.options.pool.query<JobRow>(`
         select * from reprocessing_jobs
         where status = any($1::text[])
         order by id desc
       `, [ACTIVE_STATUSES]),
-      this.options.pool.query<{ total: string }>('select count(*)::text as total from reprocessing_jobs'),
+      this.options.pool.query<{ total: string }>(`
+        select count(*)::text as total from reprocessing_jobs
+        where ($1::text is null or status = $1)
+      `, [status]),
     ]);
     const hasMore = history.rows.length > limit;
     const rows = history.rows.slice(0, limit);
@@ -429,12 +499,12 @@ export class ReprocessingService {
   async errors(jobId: number): Promise<Array<Record<string, unknown>>> {
     await this.get(jobId);
     const result = await this.options.pool.query(`
-      select 'failure' as kind, null::jsonb as payload, failure.created_at
+      select 'failure' as kind, null::jsonb as payload, run.data_type, failure.created_at
       from ingestion_failures failure
       join ingestion_runs run on run.id = failure.ingestion_run_id
       where run.reprocessing_job_id = $1
       union all
-      select 'quarantine' as kind, quarantine.payload, quarantine.created_at
+      select 'quarantine' as kind, quarantine.payload, run.data_type, quarantine.created_at
       from quarantined_records quarantine
       join ingestion_runs run on run.id = quarantine.ingestion_run_id
       where run.reprocessing_job_id = $1
@@ -446,12 +516,12 @@ export class ReprocessingService {
       message: row.kind === 'quarantine'
         ? '원본 레코드가 스키마 검증을 통과하지 못했습니다.'
         : '원천 시스템 호출 중 오류가 발생했습니다.',
-      payload: allowlistedPayload(row.payload),
+      payload: safePayloadForType(row.data_type as SourceDataType, row.payload),
       createdAt: row.created_at,
     }));
   }
 
-  private async claimNext(): Promise<ReprocessingJob | undefined> {
+  private async claimNext(): Promise<ClaimedJob | undefined> {
     const client = await this.options.pool.connect();
     try {
       await client.query('begin');
@@ -473,11 +543,11 @@ export class ReprocessingService {
       }
       const claimed = await client.query<JobRow>(`
         update reprocessing_jobs set status = 'RUNNING', started_at = now(), worker_id = $2,
-          lease_expires_at = now() + ($3::int * interval '1 millisecond')
+          lease_expires_at = $3, fencing_token = fencing_token + 1
         where id = $1 returning *
-      `, [result.rows[0].id, this.workerId, this.leaseMs]);
+      `, [result.rows[0].id, this.workerId, this.leaseDeadline()]);
       await client.query('commit');
-      return toJob(claimed.rows[0]);
+      return toClaimedJob(claimed.rows[0]);
     } catch (error) {
       await client.query('rollback');
       throw error;
@@ -487,7 +557,7 @@ export class ReprocessingService {
   }
 
   private async updateCounters(
-    job: ReprocessingJob,
+    job: ClaimedJob,
     result: IngestionResult,
     page?: IngestionPageProgress,
   ): Promise<void> {
@@ -498,23 +568,15 @@ export class ReprocessingService {
         unchanged_count = $5, quarantined_count = $6, failed_count = $7,
         processed_pages = processed_pages + 1,
         progress_percent = greatest(progress_percent, coalesce($8, progress_percent)),
-        lease_expires_at = now() + ($10::int * interval '1 millisecond')
-      where id = $1 and worker_id = $9 and status = any($11::text[])
+        lease_expires_at = $10
+      where id = $1 and worker_id = $9 and fencing_token = $11
+        and status = any($12::text[])
     `, [job.id, result.received, result.inserted, result.updated,
       result.unchanged, result.quarantined, result.failed, progress ?? null,
-      this.workerId, this.leaseMs, EXECUTING_STATUSES]);
+      this.workerId, this.leaseDeadline(), job.fencingToken, EXECUTING_STATUSES]);
   }
 
-  private async statusOf(jobId: number): Promise<ReprocessingStatus> {
-    const result = await this.options.pool.query<{ status: ReprocessingStatus }>(
-      'select status from reprocessing_jobs where id = $1',
-      [jobId],
-    );
-    if (!result.rows[0]) throw new ReprocessingNotFoundError(jobId);
-    return result.rows[0].status;
-  }
-
-  private async finish(jobId: number, status: ReprocessingStatus, result: IngestionResult): Promise<void> {
+  private async finish(job: ClaimedJob, status: ReprocessingStatus, result: IngestionResult): Promise<void> {
     const final = await this.options.pool.query<{ status: ReprocessingStatus }>(`
       update reprocessing_jobs set
         status = case when status = 'CANCEL_REQUESTED' then 'CANCELLED' else $2 end,
@@ -525,24 +587,68 @@ export class ReprocessingService {
           when status = 'CANCEL_REQUESTED' then progress_percent
           when $2 in ('SUCCEEDED', 'PARTIAL') and $8 = 0 then 100
           else progress_percent end
-      where id = $1 and worker_id = $9 and status = any($10::text[])
+      where id = $1 and worker_id = $9 and fencing_token = $10 and status = any($11::text[])
       returning status
-    `, [jobId, status, result.received, result.inserted, result.updated,
-      result.unchanged, result.quarantined, result.failed, this.workerId, EXECUTING_STATUSES]);
-    if (final.rows[0]?.status === 'CANCELLED') await this.finalizeCancelAudit(jobId);
+    `, [job.id, status, result.received, result.inserted, result.updated,
+      result.unchanged, result.quarantined, result.failed, this.workerId, job.fencingToken, EXECUTING_STATUSES]);
+    if (final.rows[0]?.status === 'CANCELLED') await this.finalizeCancelAudit(job.id);
   }
 
-  private async finishFailure(jobId: number, error: unknown): Promise<void> {
+  private async finishFailure(job: ClaimedJob, error: unknown): Promise<void> {
     const final = await this.options.pool.query<{ status: ReprocessingStatus }>(`
       update reprocessing_jobs set
         status = case when status = 'CANCEL_REQUESTED' then 'CANCELLED' else 'FAILED' end,
         completed_at = now(), worker_id = null, lease_expires_at = null,
         failed_count = greatest(failed_count, 1),
         error_message = case when status = 'CANCEL_REQUESTED' then error_message else $2 end
-      where id = $1 and worker_id = $3 and status = any($4::text[])
+      where id = $1 and worker_id = $3 and fencing_token = $4 and status = any($5::text[])
       returning status
-    `, [jobId, safeErrorMessage(error), this.workerId, EXECUTING_STATUSES]);
-    if (final.rows[0]?.status === 'CANCELLED') await this.finalizeCancelAudit(jobId);
+    `, [job.id, safeErrorMessage(error), this.workerId, job.fencingToken, EXECUTING_STATUSES]);
+    if (final.rows[0]?.status === 'CANCELLED') await this.finalizeCancelAudit(job.id);
+  }
+
+  private async assertPageLease(page: PageRepository, job: ClaimedJob): Promise<void> {
+    await page.assertReprocessingLease(job.id, this.workerId, job.fencingToken, this.leaseDeadline());
+  }
+
+  private async renewLease(job: ClaimedJob): Promise<boolean> {
+    const result = await this.options.pool.query(`
+      update reprocessing_jobs set lease_expires_at = $4
+      where id = $1 and worker_id = $2 and fencing_token = $3 and status = 'RUNNING'
+      returning id
+    `, [job.id, this.workerId, job.fencingToken, this.leaseDeadline()]);
+    return result.rowCount === 1;
+  }
+
+  private startLeaseHeartbeat(job: ClaimedJob): () => void {
+    let active = true;
+    let timer: unknown;
+    const schedule = (): void => {
+      if (!active || this.stopped) return;
+      timer = this.scheduler.setTimeout(async () => {
+        this.heartbeatTimers.delete(timer);
+        if (!active || this.stopped) return;
+        try {
+          if (await this.renewLease(job)) schedule();
+          else active = false;
+        } catch {
+          active = false;
+        }
+      }, Math.max(10, Math.min(60_000, Math.floor(this.leaseMs / 3))));
+      this.heartbeatTimers.add(timer);
+    };
+    schedule();
+    return () => {
+      active = false;
+      if (timer !== undefined) {
+        this.scheduler.clearTimeout(timer);
+        this.heartbeatTimers.delete(timer);
+      }
+    };
+  }
+
+  private leaseDeadline(): Date {
+    return new Date(this.clock().getTime() + this.leaseMs);
   }
 
   private async finalizeCancelAudit(jobId: number): Promise<void> {
@@ -560,20 +666,26 @@ export class ReprocessingService {
       const stale = await client.query<JobRow>(`
         select * from reprocessing_jobs
         where status in ('RUNNING', 'CANCEL_REQUESTED')
-          and (lease_expires_at is null or lease_expires_at <= now())
+          and (lease_expires_at is null or lease_expires_at <= $1)
         order by id for update
-      `);
+      `, [this.clock()]);
       for (const row of stale.rows) {
         const recoveryResult = row.status === 'CANCEL_REQUESTED'
           ? 'CANCELLED_STALE_REQUEST'
           : 'REQUEUED_STALE_RUNNING';
         await client.query(`
+          update ingestion_runs set
+            status = $2, completed_at = coalesce(completed_at, $3),
+            error_message = coalesce(error_message, 'Worker lease expired before completion')
+          where reprocessing_job_id = $1 and status = 'RUNNING'
+        `, [row.id, row.status === 'CANCEL_REQUESTED' ? 'CANCELLED' : 'FAILED', this.clock()]);
+        await client.query(`
           update reprocessing_jobs set
-            status = $2, started_at = case when $2 = 'PENDING' then null else started_at end,
-            completed_at = case when $2 = 'CANCELLED' then now() else null end,
+            status = $2::text, started_at = case when $2::text = 'PENDING' then null else started_at end,
+            completed_at = case when $2::text = 'CANCELLED' then $3::timestamptz else null end,
             worker_id = null, lease_expires_at = null
           where id = $1
-        `, [row.id, row.status === 'CANCEL_REQUESTED' ? 'CANCELLED' : 'PENDING']);
+        `, [row.id, row.status === 'CANCEL_REQUESTED' ? 'CANCELLED' : 'PENDING', this.clock()]);
         if (row.status === 'CANCEL_REQUESTED') {
           await client.query(`
             update audit_logs set result = 'CANCELLED'
@@ -588,6 +700,34 @@ export class ReprocessingService {
           details: { jobId: Number(row.id), previousWorkerId: row.worker_id },
         });
       }
+      const orphanRuns = await client.query<{
+        run_id: string;
+        job_id: string;
+        job_status: ReprocessingStatus;
+        requested_from: Date;
+        requested_to: Date;
+        store_id: string | null;
+      }>(`
+        select run.id as run_id, job.id as job_id, job.status as job_status,
+          job.requested_from, job.requested_to, job.store_id
+        from ingestion_runs run
+        join reprocessing_jobs job on job.id = run.reprocessing_job_id
+        where run.status = 'RUNNING' and job.status not in ('RUNNING', 'CANCEL_REQUESTED')
+        order by run.id for update of run
+      `);
+      for (const orphan of orphanRuns.rows) {
+        await client.query(`
+          update ingestion_runs set status = $2, completed_at = $3,
+            error_message = coalesce(error_message, 'Linked reprocessing job is no longer running')
+          where id = $1 and status = 'RUNNING'
+        `, [orphan.run_id, orphan.job_status === 'CANCELLED' ? 'CANCELLED' : 'FAILED', this.clock()]);
+        await recordAudit(client, {
+          actor: 'system', action: 'REPROCESSING_RECOVERY',
+          from: orphan.requested_from.toISOString(), to: orphan.requested_to.toISOString(),
+          storeId: orphan.store_id ?? undefined, result: 'CLOSED_ORPHAN_INGESTION_RUN',
+          details: { jobId: Number(orphan.job_id), ingestionRunId: Number(orphan.run_id) },
+        });
+      }
       await client.query('commit');
     } catch (error) {
       await client.query('rollback');
@@ -597,6 +737,17 @@ export class ReprocessingService {
     }
   }
 }
+
+const defaultScheduler: ReprocessingScheduler = {
+  setTimeout(callback, milliseconds) {
+    const handle = setTimeout(() => { void callback(); }, milliseconds);
+    handle.unref();
+    return handle;
+  },
+  clearTimeout(handle) {
+    clearTimeout(handle as NodeJS.Timeout);
+  },
+};
 
 function splitRange(fromValue: string, toValue: string): Array<{ from: string; to: string }> {
   const from = new Date(fromValue);
@@ -701,6 +852,10 @@ function toJob(row: JobRow): ReprocessingJob {
   };
 }
 
+function toClaimedJob(row: JobRow): ClaimedJob {
+  return { ...toJob(row), fencingToken: Number(row.fencing_token) };
+}
+
 function progressForPage(fromValue: string, toValue: string, page: IngestionPageProgress): number {
   if (!page.hasMore) return 100;
   if (!page.checkpointAt) return 0;
@@ -716,18 +871,47 @@ function safeErrorMessage(error: unknown): string {
   return error.message.slice(0, 2_000);
 }
 
-const SAFE_PAYLOAD_FIELDS = new Set([
-  'status', 'type', 'createdAt', 'updatedAt', 'occurredAt', 'amount', 'grossAmount',
-  'discountAmount', 'netAmount', 'quantity', 'plannedQuantity', 'actualQuantity',
-  'wasteQuantity', 'defectiveQuantity', 'adjustmentKind', 'items', 'payload',
-]);
+function safePayloadForType(type: SourceDataType, value: unknown): Record<string, unknown> {
+  if (!isObject(value) || !isObject(value.payload)) return {};
+  const payload = value.payload;
+  const safe: Record<string, unknown> = {};
+  if (type === 'sales') {
+    copyNumbers(payload, safe, ['grossAmount', 'discountAmount', 'netAmount']);
+    if (['cancellation', 'partial_refund', 'negative_adjustment'].includes(String(payload.adjustmentKind))) {
+      safe.adjustmentKind = payload.adjustmentKind;
+    }
+    if (Array.isArray(payload.items)) {
+      const items = payload.items.flatMap((item) => {
+        if (!isObject(item)) return [];
+        const result: Record<string, number> = {};
+        copyNumbers(item, result, ['quantity', 'unitPrice', 'amount']);
+        return Object.keys(result).length > 0 ? [result] : [];
+      });
+      if (items.length > 0) safe.items = items;
+    }
+  } else if (type === 'production') {
+    copyNumbers(payload, safe, [
+      'plannedQuantity', 'actualQuantity', 'wasteQuantity', 'defectiveQuantity',
+    ]);
+  } else {
+    copyNumbers(payload, safe, ['amount']);
+    if (['fixed', 'percentage', 'promotion'].includes(String(payload.type))) safe.type = payload.type;
+  }
+  return Object.keys(safe).length > 0 ? { payload: safe } : {};
+}
 
-function allowlistedPayload(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(allowlistedPayload);
-  if (typeof value !== 'object' || value === null) return value;
-  return Object.fromEntries(Object.entries(value)
-    .filter(([key]) => SAFE_PAYLOAD_FIELDS.has(key))
-    .map(([key, child]) => [key, allowlistedPayload(child)]));
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function copyNumbers(
+  source: Record<string, unknown>,
+  target: Record<string, unknown>,
+  fields: string[],
+): void {
+  for (const field of fields) {
+    if (typeof source[field] === 'number' && Number.isFinite(source[field])) target[field] = source[field];
+  }
 }
 
 function errorCode(error: unknown): string {
