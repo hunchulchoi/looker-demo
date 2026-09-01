@@ -83,7 +83,7 @@ export function startSchedulers(deps: SchedulerDeps): () => Promise<void> {
     if (stopped) return;
     const to = now();
     const from = new Date(to.getTime() - TEN_SECONDS);
-    await Promise.all(dataTypes.map((type) => deps.ingestion.ingest({
+    await settleAll(dataTypes.map((type) => deps.ingestion.ingest({
       type,
       from: from.toISOString(),
       to: to.toISOString(),
@@ -93,7 +93,7 @@ export function startSchedulers(deps: SchedulerDeps): () => Promise<void> {
   const hourly = () => run('hourly_reingest', async () => {
     const to = now();
     const from = new Date(to.getTime() - ONE_DAY);
-    await Promise.all(dataTypes.map((type) => deps.ingestion.ingest({
+    await settleAll(dataTypes.map((type) => deps.ingestion.ingest({
       type,
       from: from.toISOString(),
       to: to.toISOString(),
@@ -103,7 +103,7 @@ export function startSchedulers(deps: SchedulerDeps): () => Promise<void> {
   const daily = () => run('daily_reconciliation', async () => {
     const to = now();
     const from = new Date(to.getTime() - 7 * ONE_DAY);
-    await Promise.all(dataTypes.map((type) => deps.reconciliation.reconcile({
+    await settleAll(dataTypes.map((type) => deps.reconciliation.reconcile({
       type,
       from: from.toISOString(),
       to: to.toISOString(),
@@ -121,4 +121,10 @@ export function startSchedulers(deps: SchedulerDeps): () => Promise<void> {
     queued.length = 0;
     await drainPromise;
   };
+}
+
+async function settleAll(operations: Promise<unknown>[]): Promise<void> {
+  const results = await Promise.allSettled(operations);
+  const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (failed) throw failed.reason;
 }

@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Pool } from 'pg';
 
 import type { SourceAdapter, SourceQuery } from '../../src/adapters/source.js';
-import { ReconciliationService } from '../../src/ingestion/reconciliation.js';
+import { createOrReuseRecoveryJob, ReconciliationService } from '../../src/ingestion/reconciliation.js';
 import type { SalePayload, SourceDataType, SourcePage, SourceRecord } from '../../src/domain/types.js';
 import { runMigrations } from '../../src/db/migrate.js';
 
@@ -71,6 +71,20 @@ describe('reconciliation service', () => {
     await pool?.end();
   });
 
+  it('retries recovery-job creation when a conflicting active row becomes terminal before lookup', async () => {
+    const query = vi.fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ id: '42' }] });
+
+    await expect(createOrReuseRecoveryJob(
+      { query } as never,
+      'mock',
+      { type: 'sales', from, to },
+    )).resolves.toBe(42);
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+
   itWithDatabase('records one missing source record and creates one deduplicated automatic recovery job', async () => {
     const records = Array.from({ length: 100 }, (_, index) => sale(index));
     await Promise.all(records.slice(0, 99).map((record) => saveRaw(pool!, record)));
@@ -118,6 +132,33 @@ describe('reconciliation service', () => {
     await expect(pool!.query(`
       select count(*)::int as count from reconciliation_results where reprocessing_job_id is not null
     `)).resolves.toMatchObject({ rows: [{ count: 2 }] });
+  });
+
+  itWithDatabase('reuses or recreates a recovery job when a conflicting active job becomes terminal', async () => {
+    const existing = await pool!.query<{ id: string }>(`
+      insert into reprocessing_jobs (
+        job_type, data_type, source_system, requested_from, requested_to, status, requested_by
+      ) values ('AUTO_RECONCILIATION', 'sales', 'mock', $1, $2, 'PENDING', 'scheduler') returning id
+    `, [from, to]);
+    const lock = await pool!.connect();
+    await lock.query('begin');
+    await lock.query("update reprocessing_jobs set status = 'SUCCEEDED' where id = $1", [existing.rows[0]!.id]);
+    const service = new ReconciliationService({
+      adapter: new PagedSourceAdapter([sale(1)]),
+      pool: pool!,
+      sourceSystem: 'mock',
+    });
+    const reconciliation = service.reconcile({ type: 'sales', from, to });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await lock.query('commit');
+    lock.release();
+
+    await expect(reconciliation).resolves.toMatchObject({ matched: false, reprocessingJobId: expect.any(Number) });
+    await expect(pool!.query(`
+      select count(*)::int as count from reprocessing_jobs
+      where job_type = 'AUTO_RECONCILIATION' and status in ('PENDING', 'RUNNING')
+    `)).resolves.toMatchObject({ rows: [{ count: 1 }] });
   });
 
   itWithDatabase('requires the source ID and exact raw JSON hash to match', async () => {

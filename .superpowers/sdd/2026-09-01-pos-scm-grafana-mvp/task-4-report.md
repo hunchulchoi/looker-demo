@@ -55,3 +55,27 @@ A temporary `postgres:16-alpine` container on port 55437 provided the live integ
 - `git diff --check` — passed.
 
 The Fix Round 1 temporary PostgreSQL container uses port 55438 and will be removed after commit.
+
+## Fix Round 2
+
+### Root causes
+
+- `Promise.all` rejects when its first child rejects, while the other ingestion or reconciliation promises continue. That allowed the scheduler drain to release its coordinator and shutdown wait before the remaining type finished.
+- Recovery-job creation handled a conflict by selecting an active row in a second statement. If the conflicting row became terminal in between, that select could be empty and the old non-null assertion converted `undefined` to `NaN`.
+
+### RED
+
+1. `npm test -- tests/ingestion/scheduler.test.ts` failed multi-type incremental and hourly regressions: a rejected `sales` promise released the coordinator, so later schedules launched while the deferred `production` promise remained active (`8` and `4` ingestion calls rather than the expected `2`).
+2. `npm test -- tests/ingestion/reconciliation.test.ts` failed because `createOrReuseRecoveryJob` was absent. The new controlled query sequence models conflict → no active lookup → successful retry.
+
+### GREEN
+
+- `settleAll` uses `Promise.allSettled`, then rethrows one rejection only after every launched sibling settles. Incremental, hourly reingest, and daily reconciliation all use it; regression tests prove queued work stays blocked and `stop()` waits for deferred siblings.
+- `createOrReuseRecoveryJob` is now exported as a focused database boundary and makes up to three conflict-safe create/select attempts inside the caller's transaction. It returns only a real job ID or throws a clear error; it can no longer return `NaN`. A live row-lock/status-transition test proves a terminal conflicting job is replaced or reused with one active recovery job.
+
+### Fix verification
+
+- `TEST_DATABASE_URL=postgres://looker_task4:looker_task4@127.0.0.1:55439/looker_task4_fix2_test npm test -- tests/ingestion/reconciliation.test.ts tests/ingestion/scheduler.test.ts` — 14 tests passed.
+- Final full-suite/build/diff evidence is recorded with the Task 4 Fix Round 2 commit.
+
+The Fix Round 2 temporary PostgreSQL container uses port 55439 and will be removed after commit.

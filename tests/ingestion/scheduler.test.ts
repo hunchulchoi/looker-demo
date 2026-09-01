@@ -151,7 +151,7 @@ describe('ingestion scheduler', () => {
       intervals: { incrementalMs: 10, hourlyReingestMs: 20, dailyReconciliationMs: 30 },
     });
 
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(20);
     const stopping = stop();
     let stopped = false;
     void stopping.then(() => { stopped = true; });
@@ -176,6 +176,84 @@ describe('ingestion scheduler', () => {
     expect(reconciliationStopped).toBe(false);
     secondReconciliation.resolve();
     await stoppingReconciliation;
+  });
+
+  it('keeps queued schedules blocked and stop pending until every incremental sibling settles', async () => {
+    vi.useFakeTimers();
+    const production = deferred();
+    const ingest = vi.fn(({ type }: { type: string }) =>
+      type === 'sales' ? Promise.reject(new Error('sales failed')) : production.promise,
+    );
+    const reconcile = vi.fn().mockResolvedValue(undefined);
+    const stop = startSchedulers({
+      generate: vi.fn(),
+      ingestion: { ingest },
+      reconciliation: { reconcile },
+      dataTypes: ['sales', 'production'],
+      intervals: { incrementalMs: 10, hourlyReingestMs: 20, dailyReconciliationMs: 30 },
+    });
+
+    await vi.advanceTimersByTimeAsync(30);
+    expect(ingest).toHaveBeenCalledTimes(2);
+    expect(reconcile).not.toHaveBeenCalled();
+    let stopped = false;
+    const stopping = stop().then(() => { stopped = true; });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    production.resolve();
+    await stopping;
+  });
+
+  it('waits for every hourly reingest sibling after one type fails', async () => {
+    vi.useFakeTimers();
+    const production = deferred();
+    const ingest = vi.fn(({ type }: { type: string }) =>
+      type === 'sales' ? Promise.reject(new Error('sales failed')) : production.promise,
+    );
+    const reconcile = vi.fn().mockResolvedValue(undefined);
+    const stop = startSchedulers({
+      generate: vi.fn(),
+      ingestion: { ingest },
+      reconciliation: { reconcile },
+      dataTypes: ['sales', 'production'],
+      intervals: { incrementalMs: 100, hourlyReingestMs: 10, dailyReconciliationMs: 20 },
+    });
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(ingest).toHaveBeenCalledTimes(2);
+    expect(reconcile).not.toHaveBeenCalled();
+    const stopping = stop();
+    let stopped = false;
+    void stopping.then(() => { stopped = true; });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    production.resolve();
+    await stopping;
+  });
+
+  it('waits for every daily reconciliation sibling after one type fails', async () => {
+    vi.useFakeTimers();
+    const production = deferred();
+    const reconcile = vi.fn(({ type }: { type: string }) =>
+      type === 'sales' ? Promise.reject(new Error('sales failed')) : production.promise,
+    );
+    const stop = startSchedulers({
+      generate: vi.fn(),
+      ingestion: { ingest: vi.fn().mockResolvedValue(undefined) },
+      reconciliation: { reconcile },
+      dataTypes: ['sales', 'production'],
+      intervals: { incrementalMs: 100, hourlyReingestMs: 200, dailyReconciliationMs: 10 },
+    });
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(reconcile).toHaveBeenCalledTimes(2);
+    const stopping = stop();
+    let stopped = false;
+    void stopping.then(() => { stopped = true; });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    production.resolve();
+    await stopping;
   });
 
   it('logs structured scheduler failures without the operation error payload', async () => {

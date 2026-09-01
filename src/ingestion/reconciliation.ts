@@ -31,7 +31,7 @@ interface RawIdentity {
   payload_hash: string;
 }
 
-type Queryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>;
+export type RecoveryJobQueryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>;
 
 export class ReconciliationService {
   constructor(private readonly options: ReconciliationServiceOptions) {}
@@ -58,7 +58,7 @@ export class ReconciliationService {
     const client = await this.options.pool.connect();
     try {
       await client.query('begin');
-      const reprocessingJobId = matched ? null : await this.findOrCreateRecoveryJob(client, request);
+      const reprocessingJobId = matched ? null : await createOrReuseRecoveryJob(client, this.options.sourceSystem, request);
       await client.query(
         `insert into reconciliation_results (
           source_system, data_type, compared_from, compared_to, source_count, database_count,
@@ -124,7 +124,14 @@ export class ReconciliationService {
     return identities;
   }
 
-  private async findOrCreateRecoveryJob(db: Queryable, request: ReconciliationRequest): Promise<number> {
+}
+
+export async function createOrReuseRecoveryJob(
+  db: RecoveryJobQueryable,
+  sourceSystem: string,
+  request: ReconciliationRequest,
+): Promise<number> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     const created = await db.query<{ id: string }>(
       `insert into reprocessing_jobs (
         job_type, data_type, source_system, requested_from, requested_to, status, requested_by
@@ -133,7 +140,7 @@ export class ReconciliationService {
         where job_type = 'AUTO_RECONCILIATION' and status in ('PENDING', 'RUNNING')
         do nothing
       returning id`,
-      [request.type, this.options.sourceSystem, request.from, request.to],
+      [request.type, sourceSystem, request.from, request.to],
     );
     if (created.rows[0]) return Number(created.rows[0].id);
     const existing = await db.query<{ id: string }>(
@@ -141,10 +148,11 @@ export class ReconciliationService {
        where job_type = 'AUTO_RECONCILIATION' and data_type = $1 and source_system = $2
          and requested_from = $3 and requested_to = $4 and status in ('PENDING', 'RUNNING')
        order by id limit 1`,
-      [request.type, this.options.sourceSystem, request.from, request.to],
+      [request.type, sourceSystem, request.from, request.to],
     );
-    return Number(existing.rows[0]!.id);
+    if (existing.rows[0]) return Number(existing.rows[0].id);
   }
+  throw new Error('Unable to create or reuse automatic reconciliation job after concurrent status changes');
 }
 
 function sha256(value: string): string {
