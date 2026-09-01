@@ -1,0 +1,182 @@
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const dashboardDirectory = join(process.cwd(), 'grafana/dashboards');
+
+type Target = { rawSql?: string };
+type Panel = {
+  title?: string;
+  type?: string;
+  datasource?: { uid?: string };
+  fieldConfig?: { defaults?: { unit?: string; thresholds?: unknown; mappings?: unknown } };
+  targets?: Target[];
+  panels?: Panel[];
+};
+type Dashboard = {
+  uid: string;
+  title: string;
+  refresh: string;
+  timezone: string;
+  schemaVersion: number;
+  panels: Panel[];
+  templating: { list: Array<{ name: string; type: string; query?: string }> };
+};
+
+const expectedTitles: Record<string, string[]> = {
+  'overview.json': [
+    '당일 누적 순매출액', '전사 생산 달성률', '평균 할인율', '총 주문 거래수',
+    '전사 매출·생산·할인 통합 추이', '지점별 종합 성과 비교 요약',
+  ],
+  'sales.json': [
+    '총매출액', '순매출액', '총 결제 거래수', '평균 객단가 (ATV)', '전일 대비 증감율', '전주 대비 증감율',
+    '시간대별 매출 및 결제 건수 추이', '매출 상위 TOP 10 상품', '결제 수단별 매출 비중',
+  ],
+  'production.json': [
+    '총 생산 계획량', '총 정상 생산량', '종합 생산 달성률', '종합 폐기/불량률',
+    '일별 생산 계획 vs 실적 vs 폐기량', '지점별 생산 달성률 현황', '품목별 폐기 원인 및 추정 손실액',
+  ],
+  'discounts.json': [
+    '총 할인 지원 금액', '평균 할인율', '할인 적용 주문수', '전체 주문 대비 할인율',
+    '할인 유형별 금액 비중', '일별 할인 지원액 및 순매출 추이', '할인 적용 상위 상품 성과 분석',
+  ],
+  'operations.json': [
+    '수집 파이프라인 건전성', '최종 수집 성공 시각', '수집 지연 시간', '연속 API 실패 횟수',
+    '분당 레코드 수집 처리량', '재시도 백오프 지연 시간 추이', '미해결 수집 실패 로그',
+    '격리 레코드 현황', '정기 대사 불일치 이력', '수동 재수집 작업 큐 상태',
+  ],
+};
+
+function flattenPanels(panels: Panel[]): Panel[] {
+  return panels.flatMap((panel) => [panel, ...flattenPanels(panel.panels ?? [])]);
+}
+
+async function loadDashboards(): Promise<Array<{ file: string; dashboard: Dashboard }>> {
+  const files = (await readdir(dashboardDirectory)).filter((file) => file.endsWith('.json')).sort();
+  return Promise.all(files.map(async (file) => ({
+    file,
+    dashboard: JSON.parse(await readFile(join(dashboardDirectory, file), 'utf8')) as Dashboard,
+  })));
+}
+
+describe('Grafana provisioning', () => {
+  it('configures the PostgreSQL datasource as the Grafana read-only account', async () => {
+    const datasource = await readFile(join(process.cwd(), 'grafana/provisioning/datasources.yml'), 'utf8');
+    const dashboards = await readFile(join(process.cwd(), 'grafana/provisioning/dashboards.yml'), 'utf8');
+    const grafanaConfig = await readFile(join(process.cwd(), 'grafana/grafana.ini'), 'utf8');
+
+    expect(datasource).toMatch(/uid:\s*pos-scm-postgres/);
+    expect(datasource).toMatch(/user:\s*grafanareader/);
+    expect(datasource).toMatch(/sslmode:\s*disable/);
+    expect(datasource).toMatch(/timescaledb:\s*false/);
+    expect(dashboards).toContain('/var/lib/grafana/dashboards');
+    expect(dashboards).toMatch(/updateIntervalSeconds:\s*10/);
+    expect(grafanaConfig).toMatch(/default_timezone\s*=\s*Asia\/Seoul/);
+    expect(grafanaConfig).toMatch(/min_refresh_interval\s*=\s*10s/);
+  });
+
+  it('grants the read-only datasource every relation used by variables and panels', async () => {
+    const migration = await readFile(join(process.cwd(), 'db/migrations/007_analytics_views.sql'), 'utf8');
+    const grants = [...migration.matchAll(/GRANT\s+SELECT\s+ON\s+([\s\S]*?)\s+TO\s+grafanareader/gi)]
+      .flatMap((match) => match[1].split(',').map((relation) => relation.trim()));
+    const dashboardRelations = [
+      'stores', 'products', 'ingestion_runs', 'ingestion_failures', 'quarantined_records',
+      'reconciliation_results', 'reprocessing_jobs', 'v_sales_daily', 'v_production_daily',
+      'v_discounts_daily', 'v_overview_daily', 'v_ingestion_health',
+    ];
+
+    expect(grants).toEqual(expect.arrayContaining(dashboardRelations));
+    expect(migration).not.toMatch(/GRANT\s+(?:INSERT|UPDATE|DELETE|ALL)/i);
+  });
+});
+
+describe('Grafana dashboards', () => {
+  it('provides exactly five parseable dashboards with unique stable identities', async () => {
+    const dashboards = await loadDashboards();
+    expect(dashboards.map(({ file }) => file)).toEqual(Object.keys(expectedTitles).sort());
+    expect(new Set(dashboards.map(({ dashboard }) => dashboard.uid)).size).toBe(5);
+    expect(new Set(dashboards.map(({ dashboard }) => dashboard.title)).size).toBe(5);
+  });
+
+  it('uses KST, ten-second refresh, and common store/category variables everywhere', async () => {
+    for (const { dashboard } of await loadDashboards()) {
+      expect(dashboard.refresh).toBe('10s');
+      expect(dashboard.timezone).toBe('Asia/Seoul');
+      expect(dashboard.schemaVersion).toBeGreaterThanOrEqual(40);
+      expect(dashboard.templating.list.map(({ name }) => name)).toEqual(['store', 'category']);
+      for (const variable of dashboard.templating.list) {
+        expect(variable.type).toBe('query');
+        expect(variable.query).toMatch(/^SELECT\b/i);
+      }
+    }
+  });
+
+  it('contains every approved Korean panel and uses the provisioned datasource', async () => {
+    for (const { file, dashboard } of await loadDashboards()) {
+      const panels = flattenPanels(dashboard.panels);
+      expect(panels.map(({ title }) => title)).toEqual(expect.arrayContaining(expectedTitles[file]));
+      expect(panels.filter(({ title }) => expectedTitles[file].includes(title ?? ''))).toHaveLength(expectedTitles[file].length);
+      for (const panel of panels.filter(({ targets }) => (targets?.length ?? 0) > 0)) {
+        expect(panel.datasource?.uid).toBe('pos-scm-postgres');
+      }
+    }
+  });
+
+  it('keeps panel SQL read-only, time-bounded, and backed by approved analytics views or operations tables', async () => {
+    const forbidden = /\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL)\b/i;
+    const approvedRelations = /\b(?:v_sales_daily|v_production_daily|v_discounts_daily|v_overview_daily|v_ingestion_health|ingestion_runs|ingestion_failures|quarantined_records|reconciliation_results|reprocessing_jobs)\b/i;
+
+    for (const { dashboard } of await loadDashboards()) {
+      for (const panel of flattenPanels(dashboard.panels)) {
+        for (const target of panel.targets ?? []) {
+          expect(target.rawSql).toMatch(/^\s*(?:SELECT|WITH)\b/i);
+          expect(target.rawSql).not.toMatch(forbidden);
+          expect(target.rawSql).toContain('$__timeFilter');
+          expect(target.rawSql).toMatch(approvedRelations);
+        }
+      }
+    }
+  });
+
+  it('uses won and percent formatting and consistent operational health colors', async () => {
+    const dashboards = await loadDashboards();
+    const units = dashboards.flatMap(({ dashboard }) =>
+      flattenPanels(dashboard.panels).map((panel) => panel.fieldConfig?.defaults?.unit).filter(Boolean),
+    );
+    expect(units).toContain('currencyKRW');
+    expect(units).toContain('percent');
+
+    const operations = dashboards.find(({ file }) => file === 'operations.json')!.dashboard;
+    const health = flattenPanels(operations.panels).find(({ title }) => title === '수집 파이프라인 건전성');
+    expect(JSON.stringify(health?.fieldConfig?.defaults?.mappings)).toContain('정상 가동');
+    expect(JSON.stringify(health?.fieldConfig?.defaults?.mappings)).toContain('수집 지연');
+    expect(JSON.stringify(health?.fieldConfig?.defaults?.mappings)).toContain('오류 중단');
+    expect(JSON.stringify(health?.fieldConfig?.defaults?.mappings)).toMatch(/green|yellow|red/);
+  });
+
+  it('calculates sales comparisons from the latest selected business date', async () => {
+    const sales = (await loadDashboards()).find(({ file }) => file === 'sales.json')!.dashboard;
+    const comparisons = new Map([
+      ['전일 대비 증감율', "INTERVAL '1 day'"],
+      ['전주 대비 증감율', "INTERVAL '7 days'"],
+    ]);
+
+    for (const [title, interval] of comparisons) {
+      const panel = flattenPanels(sales.panels).find((candidate) => candidate.title === title);
+      expect(panel?.targets?.[0]?.rawSql).toContain(interval);
+      expect(panel?.targets?.[0]?.rawSql).not.toMatch(/LAG\s*\(/i);
+    }
+  });
+
+  it('shows API-call, source-data, and successful-checkpoint freshness together', async () => {
+    const operations = (await loadDashboards()).find(({ file }) => file === 'operations.json')!.dashboard;
+    const freshness = flattenPanels(operations.panels).find(
+      ({ title }) => title === '최종 수집 성공 시각',
+    );
+    const sql = freshness?.targets?.[0]?.rawSql;
+
+    expect(sql).toContain('"마지막 API 호출 시각"');
+    expect(sql).toContain('"최신 데이터 시각"');
+    expect(sql).toContain('"최종 수집 성공 시각"');
+  });
+});

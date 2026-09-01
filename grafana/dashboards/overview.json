@@ -1,0 +1,67 @@
+{
+  "annotations": { "list": [] },
+  "editable": false,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": true,
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "당일 누적 순매출액", "description": "선택 기간과 필터의 할인·환불 반영 순매출", "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" },
+      "fieldConfig": { "defaults": { "unit": "currencyKRW", "decimals": 0, "color": { "mode": "fixedColor", "fixedColor": "green" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } }, "overrides": [] },
+      "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto", "wideLayout": true },
+      "targets": [{ "refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT COALESCE(SUM(net_sales), 0) AS \"순매출액\" FROM v_overview_daily WHERE $__timeFilter(date) AND ('${store:raw}' = '__all' OR store_id IN (${store:sqlstring})) AND ('${category:raw}' = '__all' OR category IN (${category:sqlstring}))" }]
+    },
+    {
+      "id": 2, "type": "stat", "title": "전사 생산 달성률", "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" },
+      "fieldConfig": { "defaults": { "unit": "percent", "decimals": 1, "min": 0, "max": 110, "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "yellow", "value": 90 }, { "color": "green", "value": 98 }] } }, "overrides": [] },
+      "options": { "colorMode": "background", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto", "wideLayout": true },
+      "targets": [{ "refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT COALESCE(SUM(produced_quantity) * 100.0 / NULLIF(SUM(planned_quantity), 0), 0) AS \"생산 달성률\" FROM v_overview_daily WHERE $__timeFilter(date) AND ('${store:raw}' = '__all' OR store_id IN (${store:sqlstring})) AND ('${category:raw}' = '__all' OR category IN (${category:sqlstring}))" }]
+    },
+    {
+      "id": 3, "type": "stat", "title": "평균 할인율", "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" },
+      "fieldConfig": { "defaults": { "unit": "percent", "decimals": 1, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 10 }, { "color": "red", "value": 15 }] } }, "overrides": [] },
+      "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto", "wideLayout": true },
+      "targets": [{ "refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT COALESCE(SUM(discount_amount) * 100.0 / NULLIF(SUM(gross_sales), 0), 0) AS \"할인율\" FROM v_overview_daily WHERE $__timeFilter(date) AND ('${store:raw}' = '__all' OR store_id IN (${store:sqlstring})) AND ('${category:raw}' = '__all' OR category IN (${category:sqlstring}))" }]
+    },
+    {
+      "id": 4, "type": "stat", "title": "총 주문 거래수", "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" },
+      "fieldConfig": { "defaults": { "unit": "locale", "decimals": 0, "color": { "mode": "fixedColor", "fixedColor": "blue" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } }, "overrides": [] },
+      "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto", "wideLayout": true },
+      "targets": [{ "refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT COALESCE(SUM(transaction_count), 0) AS \"주문 건수\" FROM v_overview_daily WHERE $__timeFilter(date) AND ('${store:raw}' = '__all' OR store_id IN (${store:sqlstring})) AND ('${category:raw}' = '__all' OR category IN (${category:sqlstring}))" }]
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "전사 매출·생산·할인 통합 추이", "gridPos": { "h": 10, "w": 24, "x": 0, "y": 5 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" },
+      "fieldConfig": { "defaults": { "unit": "currencyKRW", "decimals": 0, "custom": { "drawStyle": "line", "lineInterpolation": "smooth", "lineWidth": 2, "fillOpacity": 12, "showPoints": "never", "spanNulls": true }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } }, "overrides": [{ "matcher": { "id": "byName", "options": "생산 실적량" }, "properties": [{ "id": "unit", "value": "locale" }, { "id": "decimals", "value": 0 }] }] },
+      "options": { "legend": { "calcs": ["lastNotNull"], "displayMode": "table", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "targets": [{ "refId": "A", "format": "time_series", "rawQuery": true, "rawSql": "SELECT date AS time, SUM(net_sales) AS \"순매출액\", SUM(production_quantity) AS \"생산 실적량\", SUM(discount_amount) AS \"할인액\" FROM v_overview_daily WHERE $__timeFilter(date) AND ('${store:raw}' = '__all' OR store_id IN (${store:sqlstring})) AND ('${category:raw}' = '__all' OR category IN (${category:sqlstring})) GROUP BY date ORDER BY date" }]
+    },
+    {
+      "id": 6, "type": "table", "title": "지점별 종합 성과 비교 요약", "gridPos": { "h": 9, "w": 24, "x": 0, "y": 15 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" },
+      "fieldConfig": { "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } }, "overrides": [{ "matcher": { "id": "byName", "options": "순매출액" }, "properties": [{ "id": "unit", "value": "currencyKRW" }, { "id": "decimals", "value": 0 }] }, { "matcher": { "id": "byRegexp", "options": "/률$/" }, "properties": [{ "id": "unit", "value": "percent" }, { "id": "decimals", "value": 1 }] }] },
+      "options": { "cellHeight": "sm", "footer": { "countRows": false, "fields": "", "reducer": ["sum"], "show": false }, "showHeader": true, "sortBy": [{ "displayName": "순매출액", "desc": true }] },
+      "targets": [{ "refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT store_name AS \"지점\", SUM(net_sales) AS \"순매출액\", COALESCE(SUM(produced_quantity) * 100.0 / NULLIF(SUM(planned_quantity), 0), 0) AS \"생산 달성률\", COALESCE(SUM(discount_amount) * 100.0 / NULLIF(SUM(gross_sales), 0), 0) AS \"할인율\", SUM(transaction_count) AS \"주문 건수\" FROM v_overview_daily WHERE $__timeFilter(date) AND ('${store:raw}' = '__all' OR store_id IN (${store:sqlstring})) AND ('${category:raw}' = '__all' OR category IN (${category:sqlstring})) GROUP BY store_name ORDER BY SUM(net_sales) DESC" }]
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 41,
+  "tags": ["POS", "SCM", "통합 관제"],
+  "templating": { "list": [
+    { "name": "store", "label": "지점", "type": "query", "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" }, "query": "SELECT name AS __text, id AS __value FROM stores WHERE active ORDER BY name", "definition": "SELECT name AS __text, id AS __value FROM stores WHERE active ORDER BY name", "includeAll": true, "allValue": "__all", "multi": true, "refresh": 1, "sort": 1 },
+    { "name": "category", "label": "상품 카테고리", "type": "query", "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" }, "query": "SELECT DISTINCT category AS __text, category AS __value FROM products WHERE active ORDER BY category", "definition": "SELECT DISTINCT category AS __text, category AS __value FROM products WHERE active ORDER BY category", "includeAll": true, "allValue": "__all", "multi": true, "refresh": 1, "sort": 1 }
+  ] },
+  "time": { "from": "now-30d/d", "to": "now" },
+  "timepicker": { "refresh_intervals": ["10s", "30s", "1m", "5m"], "time_options": ["24h", "7d", "30d", "90d"] },
+  "timezone": "Asia/Seoul",
+  "title": "POS·SCM 통합 관제",
+  "uid": "pos-scm-overview",
+  "version": 1,
+  "weekStart": "monday"
+}
