@@ -491,6 +491,97 @@ describeWithDatabase('manual reprocessing service', () => {
     await Promise.all([oldWorker.stop(), newWorker.stop()]);
   });
 
+  it('does not start ingestion when stop begins while a claim update is waiting to commit', async () => {
+    const advisoryLock = 8_405_001;
+    const applicationName = 'reprocessing-claim-stop-race';
+    const claimPool = new Pool({ connectionString: databaseUrl!, application_name: applicationName });
+    const lockClient = await pool.connect();
+    const fetchStarted = deferred();
+    const releaseFetch = deferred();
+    let ingestionCalls = 0;
+    let advisoryLockHeld = false;
+    let service: ReprocessingService | undefined;
+    let running: Promise<void> | undefined;
+    let stopping: Promise<void> | undefined;
+
+    try {
+      await pool.query(`
+        create or replace function test_block_reprocessing_claim() returns trigger
+        language plpgsql as $$
+        begin
+          if current_setting('application_name') = '${applicationName}' then
+            perform pg_advisory_xact_lock(${advisoryLock});
+          end if;
+          return new;
+        end
+        $$
+      `);
+      await pool.query(`
+        create trigger test_block_reprocessing_claim
+        before update on reprocessing_jobs
+        for each row
+        when (old.status = 'PENDING' and new.status = 'RUNNING')
+        execute function test_block_reprocessing_claim()
+      `);
+      await lockClient.query('select pg_advisory_lock($1)', [advisoryLock]);
+      advisoryLockHeld = true;
+
+      service = new ReprocessingService({
+        pool: claimPool,
+        sourceSystem: 'mock',
+        ingestion: {
+          ingest: async () => {
+            ingestionCalls += 1;
+            fetchStarted.resolve();
+            await releaseFetch.promise;
+            return emptyResult();
+          },
+        },
+      });
+      const [job] = await service.createJobs({
+        type: 'sales', from: '2026-08-01', to: '2026-08-02',
+      }, 'admin');
+
+      running = service.runNext();
+      await waitFor(async () => {
+        const waiting = await pool.query<{ waiting: boolean }>(`
+          select exists (
+            select 1 from pg_stat_activity
+            where application_name = $1 and wait_event_type = 'Lock' and wait_event = 'advisory'
+          ) as waiting
+        `, [applicationName]);
+        return waiting.rows[0]?.waiting === true;
+      });
+
+      stopping = service.stop();
+      await flushTasks();
+      await lockClient.query('select pg_advisory_unlock($1)', [advisoryLock]);
+      advisoryLockHeld = false;
+
+      const transition = await Promise.race([
+        fetchStarted.promise.then(() => 'fetch-started' as const),
+        running.then(() => 'quiesced' as const),
+      ]);
+      if (transition === 'fetch-started') releaseFetch.resolve();
+      await Promise.all([running, stopping]);
+
+      expect(transition).toBe('quiesced');
+      expect(ingestionCalls).toBe(0);
+      await expect(service.get(job.id)).resolves.toMatchObject({
+        status: 'PENDING', startedAt: null,
+      });
+    } finally {
+      releaseFetch.resolve();
+      if (advisoryLockHeld) await lockClient.query('select pg_advisory_unlock($1)', [advisoryLock]);
+      await Promise.allSettled([running, stopping].filter((value): value is Promise<void> => value !== undefined));
+      await service?.stop();
+      lockClient.release();
+      await claimPool.end();
+      await pool.query('drop trigger if exists test_block_reprocessing_claim on reprocessing_jobs');
+      await pool.query('drop function if exists test_block_reprocessing_claim()');
+    }
+  });
+
   it('heartbeats a running lease while ingestion is waiting on the source', async () => {
     let now = Date.now();
     const scheduler = new FakeScheduler();
@@ -523,6 +614,112 @@ describeWithDatabase('manual reprocessing service', () => {
     await running;
     await service.stop();
     expect(scheduler.pending).toBe(0);
+  });
+
+  it('keeps heartbeating an in-flight page during stop so another worker cannot take over', async () => {
+    let now = Date.now();
+    const oldScheduler = new FakeScheduler();
+    const newScheduler = new FakeScheduler();
+    const fetchStarted = deferred();
+    const releaseFetch = deferred();
+    const takeoverStarted = deferred();
+    const releaseTakeover = deferred();
+    let fetchCount = 0;
+    let takeoverCalls = 0;
+    const ingestion = new IngestionService({
+      adapter: {
+        fetchPage: async () => {
+          fetchCount += 1;
+          fetchStarted.resolve();
+          await releaseFetch.promise;
+          return {
+            items: [{
+              id: 'sale-stop-heartbeat', storeId: 'store-gangnam',
+              createdAt: '2026-08-01T00:10:00Z', updatedAt: '2026-08-01T00:10:00Z',
+              status: 'completed',
+              payload: {
+                orderNumber: 'ORD-STOP-HB', items: [], grossAmount: 1000,
+                discountAmount: 0, netAmount: 1000,
+              },
+            }],
+            nextCursor: 'remaining-page',
+          };
+        },
+      },
+      repository: new IngestionRepository(pool), sourceSystem: 'mock', overlapMinutes: 0,
+      retry: { sleep: async () => undefined },
+    });
+    const oldWorker = new ReprocessingService({
+      pool, ingestion, sourceSystem: 'mock', workerId: 'stopping-heartbeat-worker',
+      leaseMs: 300, clock: () => new Date(now), scheduler: oldScheduler,
+    } as never);
+    let newWorker: ReprocessingService | undefined;
+    let running: Promise<void> | undefined;
+    let stopping: Promise<void> | undefined;
+    let startup: Promise<void> | undefined;
+
+    try {
+      const [job] = await oldWorker.createJobs({
+        type: 'sales', from: '2026-08-01T00:00:00Z', to: '2026-08-01T01:00:00Z',
+        storeId: 'store-gangnam',
+      }, 'admin');
+
+      running = oldWorker.runNext();
+      await fetchStarted.promise;
+      const initialLease = await leaseExpiry(pool, job.id);
+      stopping = oldWorker.stop();
+      await flushTasks();
+
+      const heartbeatScheduledDuringStop = oldScheduler.countByDelay(100) > 0;
+      now += 200;
+      if (heartbeatScheduledDuringStop) await oldScheduler.runByDelay(100);
+      const leaseAfterStop = await leaseExpiry(pool, job.id);
+
+      now += 150;
+      newWorker = new ReprocessingService({
+        pool, sourceSystem: 'mock', workerId: 'takeover-probe-worker', leaseMs: 300,
+        clock: () => new Date(now), scheduler: newScheduler,
+        ingestion: {
+          ingest: async () => {
+            takeoverCalls += 1;
+            takeoverStarted.resolve();
+            await releaseTakeover.promise;
+            return emptyResult();
+          },
+        },
+      } as never);
+      startup = newWorker.start();
+      const takeoverOutcome = await Promise.race([
+        takeoverStarted.promise.then(() => 'taken-over' as const),
+        startup.then(() => 'idle' as const),
+      ]);
+
+      releaseFetch.resolve();
+      releaseTakeover.resolve();
+      await Promise.allSettled([running, stopping, startup]);
+      await newWorker.stop();
+
+      expect(heartbeatScheduledDuringStop).toBe(true);
+      expect(leaseAfterStop.getTime()).toBeGreaterThan(initialLease.getTime());
+      expect(takeoverOutcome).toBe('idle');
+      expect(takeoverCalls).toBe(0);
+      expect(fetchCount).toBe(1);
+      await expect(pool.query('select source_record_id from sales')).resolves.toMatchObject({
+        rows: [{ source_record_id: 'sale-stop-heartbeat' }],
+      });
+      await expect(pool.query(`
+        select status, worker_id, fencing_token::int as fencing_token
+        from reprocessing_jobs where id = $1
+      `, [job.id])).resolves.toMatchObject({
+        rows: [{ status: 'PENDING', worker_id: null, fencing_token: 1 }],
+      });
+    } finally {
+      releaseFetch.resolve();
+      releaseTakeover.resolve();
+      await Promise.allSettled([running, stopping, startup]
+        .filter((value): value is Promise<void> => value !== undefined));
+      await Promise.allSettled([oldWorker.stop(), newWorker?.stop() ?? Promise.resolve()]);
+    }
   });
 
   it('commits a fetched page after cancellation and stops without recording a failure', async () => {
@@ -648,6 +845,12 @@ describeWithDatabase('manual reprocessing service', () => {
     await expect(pool.query(`
       select worker_id, lease_expires_at from reprocessing_jobs where id = $1
     `, [job.id])).resolves.toMatchObject({ rows: [{ worker_id: null, lease_expires_at: null }] });
+    await expect(pool.query(`
+      select status, completed_at is not null as completed
+      from ingestion_runs where reprocessing_job_id = $1
+    `, [job.id])).resolves.toMatchObject({
+      rows: [{ status: 'INTERRUPTED', completed: true }],
+    });
     expect(scheduler.pending).toBe(0);
   });
 

@@ -83,6 +83,7 @@ export class IngestionService {
     const result: IngestionResult = { received: 0, inserted: 0, updated: 0, unchanged: 0, quarantined: 0, failed: 0 };
     let cursor: string | undefined;
     let errorMessage: string | undefined;
+    let interrupted = false;
 
     while (true) {
       const query: SourceQuery = { from, to: request.to, storeId: request.storeId, cursor };
@@ -99,7 +100,10 @@ export class IngestionService {
         });
         cursor = fetched.value.nextCursor ?? undefined;
         if (!cursor) break;
-        if (request.shouldContinue && !await request.shouldContinue()) break;
+        if (request.shouldContinue && !await request.shouldContinue()) {
+          interrupted = true;
+          break;
+        }
       } catch (error) {
         result.failed += 1;
         errorMessage = error instanceof Error ? error.message : 'Unknown ingestion failure';
@@ -121,8 +125,17 @@ export class IngestionService {
       }
     }
 
-    const status = result.failed > 0 ? (result.inserted + result.updated + result.unchanged + result.quarantined > 0 ? 'PARTIAL' : 'FAILED') : 'SUCCEEDED';
-    await this.options.repository.finishRun(runId, result, status, errorMessage);
+    const status = interrupted
+      ? 'INTERRUPTED'
+      : result.failed > 0
+        ? (result.inserted + result.updated + result.unchanged + result.quarantined > 0 ? 'PARTIAL' : 'FAILED')
+        : 'SUCCEEDED';
+    await this.options.repository.finishRun(
+      runId,
+      result,
+      status,
+      interrupted ? 'Ingestion interrupted before the requested range completed' : errorMessage,
+    );
     return result;
   }
 

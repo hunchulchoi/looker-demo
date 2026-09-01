@@ -253,7 +253,12 @@ export class IngestionRepository {
     return result.rows[0].id;
   }
 
-  async finishRun(runId: number, result: IngestionRunResult, status: 'SUCCEEDED' | 'PARTIAL' | 'FAILED', errorMessage?: string): Promise<void> {
+  async finishRun(
+    runId: number,
+    result: IngestionRunResult,
+    status: 'SUCCEEDED' | 'PARTIAL' | 'FAILED' | 'INTERRUPTED',
+    errorMessage?: string,
+  ): Promise<void> {
     await this.pool.query(
       `update ingestion_runs set completed_at = now(), status = $2,
         received_count = $3, inserted_count = $4, updated_count = $5, unchanged_count = $6,

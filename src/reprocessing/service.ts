@@ -158,6 +158,7 @@ export class ReprocessingService {
   private recoveryTimer?: unknown;
   private readonly heartbeatTimers = new Set<unknown>();
   private readonly activeExecutions = new Set<Promise<void>>();
+  private lifecycleGate: Promise<void> = Promise.resolve();
   private drainRequested = false;
   private stopped = false;
 
@@ -200,13 +201,14 @@ export class ReprocessingService {
       this.scheduler.clearTimeout(this.recoveryTimer);
       this.recoveryTimer = undefined;
     }
-    for (const timer of this.heartbeatTimers) this.scheduler.clearTimeout(timer);
-    this.heartbeatTimers.clear();
+    await this.withLifecycleGate(async () => undefined);
     await this.recoveryPromise?.catch(() => undefined);
     await this.drainPromise?.catch(() => undefined);
     while (this.activeExecutions.size > 0) {
       await Promise.allSettled([...this.activeExecutions]);
     }
+    for (const timer of this.heartbeatTimers) this.scheduler.clearTimeout(timer);
+    this.heartbeatTimers.clear();
   }
 
   enqueue(): Promise<void> {
@@ -311,11 +313,8 @@ export class ReprocessingService {
   }
 
   private async runOne(): Promise<void> {
-    if (this.stopped) return;
-    const claimed = await this.claimNext();
-    if (!claimed) return;
-
-    await this.runClaimed(claimed);
+    const { execution } = await this.startNextExecution();
+    await execution;
   }
 
   runUntilIdle(): Promise<void> {
@@ -324,9 +323,36 @@ export class ReprocessingService {
 
   private async drainUntilIdle(): Promise<void> {
     while (!this.stopped) {
+      const { execution } = await this.startNextExecution();
+      if (!execution) return;
+      await execution;
+    }
+  }
+
+  private async startNextExecution(): Promise<{ execution?: Promise<void> }> {
+    let execution: Promise<void> | undefined;
+    await this.withLifecycleGate(async () => {
+      if (this.stopped) return;
       const claimed = await this.claimNext();
       if (!claimed) return;
-      await this.runClaimed(claimed);
+      if (this.stopped) {
+        await this.releaseForShutdown(claimed);
+        return;
+      }
+      execution = this.runClaimed(claimed);
+    });
+    return { execution };
+  }
+
+  private async withLifecycleGate<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = this.lifecycleGate;
+    let release = (): void => undefined;
+    this.lifecycleGate = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    try {
+      return await operation();
+    } finally {
+      release();
     }
   }
 
@@ -677,10 +703,10 @@ export class ReprocessingService {
     let active = true;
     let timer: unknown;
     const schedule = (): void => {
-      if (!active || this.stopped) return;
+      if (!active) return;
       timer = this.scheduler.setTimeout(async () => {
         this.heartbeatTimers.delete(timer);
-        if (!active || this.stopped) return;
+        if (!active) return;
         try {
           if (await this.renewLease(job, true)) schedule();
           else active = false;
