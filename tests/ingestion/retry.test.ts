@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { backoffMs, classifyFailure, retry, summarizeFailure } from '../../src/ingestion/retry.js';
+import {
+  backoffMs,
+  classifyFailure,
+  retry,
+  RetryExhaustedError,
+  summarizeFailure,
+} from '../../src/ingestion/retry.js';
 
 describe('ingestion retry policy', () => {
   it('classifies throttling as retryable and authentication as terminal', () => {
@@ -26,6 +32,13 @@ describe('ingestion retry policy', () => {
         { maxAttempts: 3, sleep: async () => undefined },
       ),
     ).rejects.toMatchObject({ attempts: 3, statusCode: 503 });
+  });
+
+  it('does not copy an upstream secret into the exhausted error message', () => {
+    const error = new RetryExhaustedError(new Error('Authorization: Bearer vendor-secret'), 4);
+
+    expect(error.message).toBe('Source request failed after retry attempts');
+    expect(error.message).not.toContain('vendor-secret');
   });
 
   it('summarizes nested upstream failures without retaining arbitrary messages or codes', () => {

@@ -101,7 +101,7 @@ export class RetryExhaustedError extends Error {
     public readonly cause: unknown,
     public readonly attempts: number,
   ) {
-    super(cause instanceof Error ? cause.message : 'Retry attempts exhausted');
+    super('Source request failed after retry attempts');
     this.name = 'RetryExhaustedError';
     if (
       typeof cause === 'object' &&

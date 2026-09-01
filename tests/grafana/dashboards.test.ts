@@ -96,6 +96,14 @@ describe('Grafana provisioning', () => {
     expect(fresh).not.toMatch(/GRANT\s+SELECT\s+ON\s+stores|GRANT\s+SELECT[\s\S]+ingestion_failures/i);
     expect(upgrade).toMatch(/REVOKE\s+ALL\s+ON\s+stores,\s*products,[\s\S]+FROM\s+grafanareader/i);
   });
+
+  it('defensively revokes every sensitive base table from the dashboard reader', async () => {
+    const hardening = await readFile(join(process.cwd(), 'db/migrations/012_grafana_base_table_hardening.sql'), 'utf8');
+
+    for (const table of ['raw_records', 'sales', 'production', 'discounts', 'audit_logs']) {
+      expect(hardening).toMatch(new RegExp(`REVOKE\\s+ALL[\\s\\S]+\\b${table}\\b[\\s\\S]+FROM\\s+grafanareader`, 'i'));
+    }
+  });
 });
 
 describe('Grafana dashboards', () => {
