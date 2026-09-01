@@ -11,8 +11,8 @@
   ],
   "refresh": "10s", "schemaVersion": 41, "tags": ["SCM", "생산", "수율"],
   "templating": { "list": [
-    { "name": "store", "label": "지점", "type": "query", "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" }, "query": "SELECT name AS __text, id AS __value FROM stores WHERE active ORDER BY name", "definition": "SELECT name AS __text, id AS __value FROM stores WHERE active ORDER BY name", "includeAll": true, "allValue": "__all", "multi": true, "refresh": 1 },
-    { "name": "category", "label": "상품 카테고리", "type": "query", "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" }, "query": "SELECT DISTINCT category AS __text, category AS __value FROM products WHERE active ORDER BY category", "definition": "SELECT DISTINCT category AS __text, category AS __value FROM products WHERE active ORDER BY category", "includeAll": true, "allValue": "__all", "multi": true, "refresh": 1 }
+    { "name": "store", "label": "지점", "type": "query", "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" }, "query": "SELECT name AS __text, id AS __value FROM v_dashboard_stores ORDER BY name", "definition": "SELECT name AS __text, id AS __value FROM v_dashboard_stores ORDER BY name", "includeAll": true, "allValue": "__all", "multi": true, "refresh": 1 },
+    { "name": "category", "label": "상품 카테고리", "type": "query", "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" }, "query": "SELECT category AS __text, category AS __value FROM v_dashboard_categories ORDER BY category", "definition": "SELECT category AS __text, category AS __value FROM v_dashboard_categories ORDER BY category", "includeAll": true, "allValue": "__all", "multi": true, "refresh": 1 }
   ] },
   "time": { "from": "now-30d/d", "to": "now" }, "timepicker": { "refresh_intervals": ["10s", "30s", "1m", "5m"], "time_options": ["24h", "7d", "30d", "90d"] },
   "timezone": "Asia/Seoul", "title": "SCM 생산·수율 분석", "uid": "pos-scm-production", "version": 1, "weekStart": "monday"

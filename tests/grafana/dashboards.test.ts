@@ -75,17 +75,10 @@ describe('Grafana provisioning', () => {
     expect(grafanaConfig).toMatch(/min_refresh_interval\s*=\s*10s/);
   });
 
-  it('grants the read-only datasource every relation used by variables and panels', async () => {
-    const migration = await readFile(join(process.cwd(), 'db/migrations/007_analytics_views.sql'), 'utf8');
-    const grants = [...migration.matchAll(/GRANT\s+SELECT\s+ON\s+([\s\S]*?)\s+TO\s+grafanareader/gi)]
-      .flatMap((match) => match[1].split(',').map((relation) => relation.trim()));
-    const dashboardRelations = [
-      'stores', 'products', 'ingestion_runs', 'ingestion_failures', 'quarantined_records',
-      'reconciliation_results', 'reprocessing_jobs', 'v_sales_daily', 'v_production_daily',
-      'v_discounts_daily', 'v_overview_daily', 'v_ingestion_health',
-    ];
-
-    expect(grants).toEqual(expect.arrayContaining(dashboardRelations));
+  it('revokes base-table access and grants only restricted dashboard views', async () => {
+    const migration = await readFile(join(process.cwd(), 'db/migrations/008_analytics_security_fixes.sql'), 'utf8');
+    expect(migration).toMatch(/REVOKE\s+ALL\s+ON\s+stores,\s*products,[\s\S]+quarantined_records[\s\S]+FROM\s+grafanareader/i);
+    expect(migration).toMatch(/GRANT\s+SELECT\s+ON[\s\S]+v_dashboard_stores[\s\S]+v_quarantined_records_open[\s\S]+TO\s+grafanareader/i);
     expect(migration).not.toMatch(/GRANT\s+(?:INSERT|UPDATE|DELETE|ALL)/i);
   });
 });
@@ -107,6 +100,8 @@ describe('Grafana dashboards', () => {
       for (const variable of dashboard.templating.list) {
         expect(variable.type).toBe('query');
         expect(variable.query).toMatch(/^SELECT\b/i);
+        expect(variable.query).toMatch(/\bv_dashboard_(?:stores|categories)\b/i);
+        expect(variable.query).not.toMatch(/\b(?:stores|products)\b/i);
       }
     }
   });
@@ -122,19 +117,34 @@ describe('Grafana dashboards', () => {
     }
   });
 
-  it('keeps panel SQL read-only, time-bounded, and backed by approved analytics views or operations tables', async () => {
+  it('keeps panel SQL read-only and backed only by restricted analytics views', async () => {
     const forbidden = /\b(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|COPY|CALL)\b/i;
-    const approvedRelations = /\b(?:v_sales_daily|v_production_daily|v_discounts_daily|v_overview_daily|v_ingestion_health|ingestion_runs|ingestion_failures|quarantined_records|reconciliation_results|reprocessing_jobs)\b/i;
+    const approvedRelations = /\b(?:v_sales_daily|v_production_daily|v_discounts_daily|v_overview_daily|v_ingestion_health|v_ingestion_health_snapshot|v_ingestion_runs_history|v_ingestion_failures_open|v_quarantined_records_open|v_reconciliation_mismatches|v_reprocessing_jobs_status)\b/i;
+    const forbiddenRelations = /\b(?:ingestion_runs|ingestion_failures|quarantined_records|reconciliation_results|reprocessing_jobs)\b/i;
 
     for (const { dashboard } of await loadDashboards()) {
       for (const panel of flattenPanels(dashboard.panels)) {
         for (const target of panel.targets ?? []) {
           expect(target.rawSql).toMatch(/^\s*(?:SELECT|WITH)\b/i);
           expect(target.rawSql).not.toMatch(forbidden);
-          expect(target.rawSql).toContain('$__timeFilter');
           expect(target.rawSql).toMatch(approvedRelations);
+          expect(target.rawSql).not.toMatch(forbiddenRelations);
         }
       }
+    }
+  });
+
+  it('keeps current health snapshots independent of the selected historical time range', async () => {
+    const operations = (await loadDashboards()).find(({ file }) => file === 'operations.json')!.dashboard;
+    const snapshotTitles = [
+      '수집 파이프라인 건전성', '최종 수집 성공 시각', '수집 지연 시간', '연속 API 실패 횟수',
+    ];
+
+    for (const panel of flattenPanels(operations.panels)) {
+      const sql = panel.targets?.[0]?.rawSql;
+      if (!sql) continue;
+      if (snapshotTitles.includes(panel.title ?? '')) expect(sql).not.toContain('$__timeFilter');
+      else expect(sql).toContain('$__timeFilter');
     }
   });
 
@@ -177,6 +187,9 @@ describe('Grafana dashboards', () => {
 
     expect(sql).toContain('"마지막 API 호출 시각"');
     expect(sql).toContain('"최신 데이터 시각"');
-    expect(sql).toContain('"최종 수집 성공 시각"');
+    expect(sql).toContain('"성공한 수집 실행 완료 시각"');
+    expect(sql).toContain('"소스 워터마크 시각"');
+    expect(sql?.match(/MIN\(EXTRACT\(/gi) ?? []).toHaveLength(4);
+    expect(sql).not.toMatch(/MAX\(EXTRACT\(/i);
   });
 });
