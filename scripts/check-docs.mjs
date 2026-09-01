@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-import { validateImplementationEvidence } from './docs-evidence.mjs';
+import { validateCutoverSafety, validateImplementationEvidence } from './docs-evidence.mjs';
 
 const requiredDocuments = [
   'README.md',
@@ -22,10 +22,12 @@ for (const file of requiredDocuments) checkLocalLinks(file);
 checkTraceability();
 checkRequiredScope();
 checkDirectDependencyNotices();
+validateCutoverSafety(readFileSync('docs/data-integration.md', 'utf8'));
 
 console.log(`PASS: ${requiredDocuments.length} required delivery documents exist and local links resolve`);
 console.log('PASS: R-01..R-20 each map concrete implementation paths and exact verification commands');
 console.log('PASS: scope, handoff, DR, estimate, and direct-license topics are documented');
+console.log('PASS: vendor cutover uses a fresh DB and rollback compares counts, KPI, and canonical state before Mock restart');
 
 function checkLocalLinks(file) {
   const markdown = readFileSync(file, 'utf8');

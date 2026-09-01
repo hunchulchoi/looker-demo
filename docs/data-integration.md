@@ -115,7 +115,7 @@
 
 ## 6. Mock → 실 API 어댑터 교체 절차
 
-현재 실행 경로는 Mock 전용이며 `SOURCE_MODE` 같은 런타임 전환 플래그는 구현되어 있지 않다. 실 API 전환은 아래의 명시적인 코드 변경·릴리스 절차다. 검증 없이 환경변수 하나로 운영 원천이 바뀐다고 가정하면 안 된다.
+현재 MVP는 Mock 전용이고 `SOURCE_MODE`를 구현하지 않았으며 vendor release로 사용할 수 없다. 아래 vendor 명령은 단순 환경변수 설정으로 현재 MVP에 활성화되는 기능이 아니다. 먼저 3번의 **vendor release acceptance**를 코드와 테스트로 구현·승인해야 하며, 그 전에는 4~7번을 실행하지 않는다.
 
 1. 작업 브랜치를 만들고 기존 어댑터 골격을 복사한다.
 
@@ -130,84 +130,124 @@
    npm test -- tests/ingestion/vendor-source.test.ts
    ```
 
-3. `src/config.ts`에 공급사 환경변수의 필수값·범위 검증을 추가하고 `src/server.ts` 조립을 vendor 어댑터로 바꾼다. ingestion/reprocessing/reconciliation의 `sourceSystem: 'mock'`도 공급사 고정 식별자로 함께 바꾼다. 인증정보는 반환 객체, 오류, 로그에 넣지 않는다.
+3. **vendor release acceptance 게이트를 구현한다.** `src/config.ts`에 필수 enum `SOURCE_MODE=vendor`를 추가하고, 이 vendor release는 값 누락·`mock`·알 수 없는 값이면 시작 전에 종료해야 한다. `docker-compose.yml`은 `SOURCE_MODE`를 앱 컨테이너에 전달해야 한다. `src/server.ts`는 vendor 어댑터만 조립하고 Mock generator/route를 등록하지 않으며 ingestion/reprocessing/reconciliation의 `sourceSystem`을 승인된 공급사 고정 식별자로 사용해야 한다. 현재 Mock release의 선택 분기를 재사용하는 것이 아니라 별도 vendor 배포 계약으로 검증한다.
+
+   `tests/config.test.ts`에는 누락/`mock`/알 수 없는 모드의 시작 거부와 `vendor` 허용을, `tests/server.test.ts`에는 vendor 모드에서 Mock route가 없고 Mock 생성이 일어나지 않음을 추가한다. 아래 명령이 모두 통과한 commit만 `RELEASE_COMMIT`으로 승인한다.
 
    ```bash
-   npm test -- tests/config.test.ts tests/ingestion/vendor-source.test.ts tests/ingestion/service.test.ts tests/reprocessing/service.test.ts
+   npm test -- tests/config.test.ts tests/server.test.ts tests/ingestion/vendor-source.test.ts tests/ingestion/service.test.ts tests/reprocessing/service.test.ts
    npm run build
-   git diff -- src/adapters/vendor-source.ts src/config.ts src/server.ts tests/fixtures/vendor tests/ingestion/vendor-source.test.ts
+   git diff --check
+   git diff -- src/adapters/vendor-source.ts src/config.ts src/server.ts docker-compose.yml tests/config.test.ts tests/server.test.ts tests/fixtures/vendor tests/ingestion/vendor-source.test.ts
    ```
 
-4. 스테이징 전용 환경을 만들고 secret store의 값을 `.env.staging`에 주입한다. 이 파일은 Git에 추가하지 않는다. 별도 Compose 프로젝트로 빌드하고 작은 기간·지점 1개를 수동 재수집해 공급사 건수·금액·ID 표본을 대사한다.
+   이 acceptance가 “vendor release는 vendor 모드가 선택되지 않으면 기동 불가”와 “vendor 모드에는 Mock 생성 경로 없음”을 보증한다. 현 저장소의 Mock-only release는 이 조건을 충족하지 않으므로 실전환에 사용하면 안 된다.
+
+4. acceptance를 통과한 vendor commit으로 스테이징 전용 환경을 만든다. 별도 Compose project/volume의 빈 PostgreSQL만 사용하고 Mock dump를 복구하지 않는다. secret store의 값을 Git에서 제외된 `.env.staging`에 넣고 `SOURCE_MODE=vendor`를 명시한다.
 
    ```bash
    cp .env.example .env.staging
    chmod 600 .env.staging
+   printf '\nSOURCE_MODE=vendor\n' >> .env.staging
    docker compose --env-file .env.staging -p pos_scm_vendor_staging config --quiet
    docker compose --env-file .env.staging -p pos_scm_vendor_staging up -d --build --wait
    curl --fail http://localhost:3000/health
    curl --fail http://localhost:3001/api/health
+   docker compose --env-file .env.staging -p pos_scm_vendor_staging exec -T postgres \
+     psql --username postgres --dbname pos_scm --tuples-only --no-align \
+     --command "select count(*) from raw_records where source_system = 'mock'"
    ```
 
-   수동 재수집 요청은 [운영 매뉴얼](operations.md#3-수동-재수집)의 Docker/curl 절차를 그대로 사용한다. 이 단계에서 초기 적재, 증분, 재시도, 재수집, 대사 장애 훈련까지 통과해야 한다.
+   마지막 결과는 반드시 `0`이어야 한다. 수동 재수집 요청은 [운영 매뉴얼](operations.md#3-수동-재수집)의 Docker/curl 절차를 사용한다. 초기 적재, 증분, 재시도, 재수집, 원천 건수·금액·ID 표본 대사와 장애 훈련을 통과해야 한다.
 
-5. 첫 전환에서는 Mock DB에 vendor release를 연결하지 않는다. 승인된 release commit, 환경 파일, PostgreSQL, Grafana를 snapshot하고 앱·Grafana를 중지한 다음, snapshot dump를 **새 vendor 전용 DB**에 복구한다. vendor 환경 파일의 `POSTGRES_DB`는 이 새 DB만 가리켜야 한다.
+5. 전환 전 Mock 상태를 **rollback 전용**으로 동결한다. 앱·Grafana를 중지한 상태에서 source 건수, KPI, canonical raw key/hash를 저장하고 PostgreSQL/Grafana를 백업한다. 이 Mock dump는 vendor 검증 DB에 절대 복구하지 않고 rollback에만 쓴다.
 
    ```bash
    CUTOVER_ID="$(date -u +%Y%m%dT%H%M%SZ)"
    CUTOVER_SNAPSHOT="/srv/recovery/pos-scm-cutover-$CUTOVER_ID"
    PREVIOUS_RELEASE_COMMIT=REPLACE_WITH_CURRENT_DEPLOYED_COMMIT_SHA
-   RELEASE_COMMIT="$(git rev-parse HEAD)"
+   RELEASE_COMMIT=REPLACE_WITH_ACCEPTED_VENDOR_COMMIT_SHA
    VENDOR_DATABASE="pos_scm_vendor_${CUTOVER_ID//[TZ]/_}"
    PRE_CUTOVER_ENV="$CUTOVER_SNAPSHOT/pre-cutover.env"
    VENDOR_ENV="$CUTOVER_SNAPSHOT/vendor.env"
    install -d -m 700 "$CUTOVER_SNAPSHOT"
    git rev-parse --verify "${PREVIOUS_RELEASE_COMMIT}^{commit}"
+   git rev-parse --verify "${RELEASE_COMMIT}^{commit}"
    install -m 600 .env "$PRE_CUTOVER_ENV"
    docker compose stop app grafana
    docker compose exec -T postgres sh -c \
      'psql -U postgres -d "$POSTGRES_DB" -Atc "select source_system, count(*) from raw_records group by source_system order by source_system"' \
      > "$CUTOVER_SNAPSHOT/pre-source-counts.tsv"
    docker compose exec -T postgres sh -c \
-     'psql -U postgres -d "$POSTGRES_DB" -Atc "select count(*), min(occurred_at), max(occurred_at), sum(net_amount) from sales"' \
+     'psql -U postgres -d "$POSTGRES_DB" -Atc "select count(*), min(occurred_at), max(occurred_at), coalesce(sum(net_amount), 0) from sales"' \
      > "$CUTOVER_SNAPSHOT/pre-kpi.tsv"
+   docker compose exec -T postgres sh -c \
+     'psql -U postgres -d "$POSTGRES_DB" -Atc "select source_system, data_type, source_record_id, source_updated_at, payload_hash from raw_records order by source_system, data_type, source_record_id, source_updated_at, payload_hash"' \
+     > "$CUTOVER_SNAPSHOT/pre-canonical.tsv"
    PRE_CUTOVER_PG_BACKUP="$(BACKUP_DIR="$CUTOVER_SNAPSHOT" scripts/backup.sh)"
    PRE_CUTOVER_GRAFANA_BACKUP="$(GRAFANA_BACKUP_DIR="$CUTOVER_SNAPSHOT" scripts/grafana-backup.sh)"
-   scripts/restore.sh --confirm "$PRE_CUTOVER_PG_BACKUP" "$VENDOR_DATABASE"
+   test -s "$PRE_CUTOVER_PG_BACKUP"
+   test -s "$PRE_CUTOVER_GRAFANA_BACKUP"
    install -m 600 "$PRE_CUTOVER_ENV" "$VENDOR_ENV"
    sed -i "s/^POSTGRES_DB=.*/POSTGRES_DB=$VENDOR_DATABASE/" "$VENDOR_ENV"
+   sed -i '/^SOURCE_MODE=/d' "$VENDOR_ENV"
+   printf '\nSOURCE_MODE=vendor\n' >> "$VENDOR_ENV"
    grep -Fx "POSTGRES_DB=$VENDOR_DATABASE" "$VENDOR_ENV"
+   grep -Fx 'SOURCE_MODE=vendor' "$VENDOR_ENV"
    ```
 
-   secret manager의 vendor endpoint·인증정보를 `VENDOR_ENV`에 주입한 뒤 승인자가 검토한다. `PRE_CUTOVER_ENV`와 원래 Mock DB는 수정하지 않는다.
+   secret manager의 vendor endpoint·인증정보를 `VENDOR_ENV`에 주입한 뒤 승인자가 검토한다. `PRE_CUTOVER_ENV`, 원래 Mock DB와 `PRE_CUTOVER_PG_BACKUP`은 수정하지 않는다.
 
-6. 승인된 전환 창구에서 vendor commit과 vendor 전용 환경 파일로만 기동한다. 작은 기간 재수집, 원천 건수·금액·ID 표본, source system별 건수, Grafana datasource를 확인한 뒤에만 route를 전환한다.
+6. PostgreSQL 서비스만 실행된 상태에서 **새 빈 vendor DB**를 만들고 schema migration을 실행한다. Mock dump나 기존 업무 DB를 복제하지 않는다. migration 뒤, 앱을 시작하거나 traffic을 전환하기 전에 `source_system='mock'` 건수가 `0`임을 명령으로 증명한다.
 
    ```bash
+   docker compose up -d --wait postgres
+   docker compose exec -T postgres createdb --username postgres --owner pos_scm "$VENDOR_DATABASE"
    git switch --detach "$RELEASE_COMMIT"
    docker compose --env-file "$VENDOR_ENV" config --quiet
-   docker compose --env-file "$VENDOR_ENV" up -d --build --wait
+   docker compose --env-file "$VENDOR_ENV" build app
+   docker compose --env-file "$VENDOR_ENV" run --rm --no-deps --entrypoint node app dist/db/migrate.js
+   mock_rows="$(docker compose exec -T postgres psql --username postgres --dbname "$VENDOR_DATABASE" --tuples-only --no-align --command "select count(*) from raw_records where source_system = 'mock'" | tr -d '[:space:]')"
+   test "$mock_rows" = 0
+   docker compose --env-file "$VENDOR_ENV" up -d --wait app
    curl --fail http://localhost:3000/health
-   curl --fail http://localhost:3001/api/health
+   mock_rows="$(docker compose exec -T postgres psql --username postgres --dbname "$VENDOR_DATABASE" --tuples-only --no-align --command "select count(*) from raw_records where source_system = 'mock'" | tr -d '[:space:]')"
+   test "$mock_rows" = 0
    docker compose --env-file "$VENDOR_ENV" exec -T postgres psql \
-     -U postgres -d "$VENDOR_DATABASE" \
-     -c 'select source_system, count(*) from raw_records group by source_system order by source_system'
+     --username postgres --dbname "$VENDOR_DATABASE" \
+     --command 'select source_system, count(*) from raw_records group by source_system order by source_system'
+   docker compose --env-file "$VENDOR_ENV" up -d --wait grafana
+   curl --fail http://localhost:3001/api/health
    ```
 
-7. 검증 실패 시 vendor 앱·Grafana를 먼저 중지해 추가 write를 차단한다. 실패 기간 데이터는 vendor 전용 DB와 별도 forensic dump에 보존하고 Mock DB로 복사하지 않는다. pre-cutover dump를 또 다른 새 rollback DB에 복구하고, pre-cutover config에서 그 DB 이름만 바꾼 환경 파일로 직전 Mock release를 기동한다. 이것이 **원천 혼합 금지** 원칙이다.
+   vendor 원천 건수·금액·ID 표본과 Grafana datasource를 승인한 뒤에만 route를 전환한다. 두 zero-Mock 검사가 하나라도 실패하면 traffic을 열지 않고 7번 rollback을 수행한다.
+
+7. 검증 실패 시 vendor 앱·Grafana를 먼저 중지해 모든 애플리케이션 write를 차단한다. 실패 vendor DB는 별도 접근제한 forensic dump(포렌식 사본)로 보존하고 rollback DB에 병합하지 않는다. 이것이 **원천 혼합 금지** 원칙이다. 이어서 pre-cutover Mock dump를 새 rollback DB에 복구하고, **앱이 계속 정지된 상태**에서 source 건수, KPI, canonical snapshot 세 가지를 비교한다. 세 비교가 모두 같은 뒤에만 직전 Mock commit을 선택하고 기동한다.
 
    ```bash
    docker compose --env-file "$VENDOR_ENV" stop app grafana
    FAILED_VENDOR_BACKUP_DIR="$CUTOVER_SNAPSHOT/failed-vendor"
    FAILED_VENDOR_PG_BACKUP="$FAILED_VENDOR_BACKUP_DIR/vendor.dump"
    install -d -m 700 "$FAILED_VENDOR_BACKUP_DIR"
-   docker compose --env-file "$VENDOR_ENV" exec -T postgres sh -c \
-     'pg_dump --username postgres --dbname "$POSTGRES_DB" --format=custom --compress=6' \
+   docker compose --env-file "$VENDOR_ENV" exec -T postgres pg_dump \
+     --username postgres --dbname "$VENDOR_DATABASE" --format=custom --compress=6 \
      > "$FAILED_VENDOR_PG_BACKUP"
    test -s "$FAILED_VENDOR_PG_BACKUP"
    ROLLBACK_DATABASE="pos_scm_rollback_${CUTOVER_ID//[TZ]/_}"
    ROLLBACK_ENV="$CUTOVER_SNAPSHOT/rollback.env"
    scripts/restore.sh --confirm "$PRE_CUTOVER_PG_BACKUP" "$ROLLBACK_DATABASE"
+   docker compose exec -T postgres psql --username postgres --dbname "$ROLLBACK_DATABASE" -Atc \
+     'select source_system, count(*) from raw_records group by source_system order by source_system' \
+     > "$CUTOVER_SNAPSHOT/rollback-source-counts.tsv"
+   docker compose exec -T postgres psql --username postgres --dbname "$ROLLBACK_DATABASE" -Atc \
+     'select count(*), min(occurred_at), max(occurred_at), coalesce(sum(net_amount), 0) from sales' \
+     > "$CUTOVER_SNAPSHOT/rollback-kpi.tsv"
+   docker compose exec -T postgres psql --username postgres --dbname "$ROLLBACK_DATABASE" -Atc \
+     'select source_system, data_type, source_record_id, source_updated_at, payload_hash from raw_records order by source_system, data_type, source_record_id, source_updated_at, payload_hash' \
+     > "$CUTOVER_SNAPSHOT/rollback-canonical.tsv"
+   cmp "$CUTOVER_SNAPSHOT/pre-source-counts.tsv" "$CUTOVER_SNAPSHOT/rollback-source-counts.tsv"
+   cmp "$CUTOVER_SNAPSHOT/pre-kpi.tsv" "$CUTOVER_SNAPSHOT/rollback-kpi.tsv"
+   cmp "$CUTOVER_SNAPSHOT/pre-canonical.tsv" "$CUTOVER_SNAPSHOT/rollback-canonical.tsv"
    install -m 600 "$PRE_CUTOVER_ENV" "$ROLLBACK_ENV"
    sed -i "s/^POSTGRES_DB=.*/POSTGRES_DB=$ROLLBACK_DATABASE/" "$ROLLBACK_ENV"
    scripts/grafana-restore.sh --confirm "$PRE_CUTOVER_GRAFANA_BACKUP"
@@ -215,19 +255,13 @@
    docker compose --env-file "$ROLLBACK_ENV" up -d --build --wait
    curl --fail http://localhost:3000/health
    curl --fail http://localhost:3001/api/health
-   docker compose --env-file "$ROLLBACK_ENV" exec -T postgres psql \
-     -U postgres -d "$ROLLBACK_DATABASE" -Atc \
-     'select source_system, count(*) from raw_records group by source_system order by source_system' \
-     > "$CUTOVER_SNAPSHOT/rollback-source-counts.tsv"
-   docker compose --env-file "$ROLLBACK_ENV" exec -T postgres psql \
-     -U postgres -d "$ROLLBACK_DATABASE" -Atc \
-     'select count(*), min(occurred_at), max(occurred_at), sum(net_amount) from sales' \
-     > "$CUTOVER_SNAPSHOT/rollback-kpi.tsv"
-   cmp "$CUTOVER_SNAPSHOT/pre-source-counts.tsv" "$CUTOVER_SNAPSHOT/rollback-source-counts.tsv"
-   cmp "$CUTOVER_SNAPSHOT/pre-kpi.tsv" "$CUTOVER_SNAPSHOT/rollback-kpi.tsv"
+   post_rollback_count="$(docker compose --env-file "$ROLLBACK_ENV" exec -T postgres psql --username postgres --dbname "$ROLLBACK_DATABASE" -Atc "select count(*) from raw_records where source_system = 'mock'" | tr -d '[:space:]')"
+   test "$post_rollback_count" -ge "$(awk -F'|' '$1 == "mock" { print $2 }' "$CUTOVER_SNAPSHOT/pre-source-counts.tsv")"
+   post_rollback_freshness="$(docker compose --env-file "$ROLLBACK_ENV" exec -T postgres psql --username postgres --dbname "$ROLLBACK_DATABASE" -Atc "select coalesce(max(received_at) >= clock_timestamp() - interval '5 minutes', false) from raw_records where source_system = 'mock'" | tr -d '[:space:]')"
+   test "$post_rollback_freshness" = t
    ```
 
-   두 `cmp`가 모두 성공한 뒤에만 rollback route를 승인한다. 첫 전환의 source system 결과는 `mock`만 있어야 한다. 실패 vendor DB/dump는 접근 제한 상태로 보존정책 기간 동안 격리한다. 그 기간 데이터가 업무상 필요하면 공급사 ID·취소·중복 규칙을 대사한 별도 승인 migration으로만 새 vendor release에 반영하며, Mock rollback DB에는 병합하지 않는다.
+   `cmp`는 Mock 앱 시작 **전**에만 수행한다. 기동 뒤에는 Mock 초기/주기 생성으로 새 행이 정상 추가될 수 있으므로 동일성 비교를 반복하지 않고 health, 건수 비감소, 최근 `received_at`으로 freshness를 확인한다. route 복귀는 이 사후 검증까지 성공해야 승인한다. 실패 vendor DB/dump는 보존정책 기간 동안 원래 vendor DB와 별도로 격리하며 Mock rollback DB 또는 이후 vendor DB에 자동 병합하지 않는다. 필요한 데이터가 있더라도 공급사 ID·취소·중복 규칙을 대사한 별도 승인 migration을 거쳐야 한다.
 
 ## 7. 전환 승인 체크리스트
 
