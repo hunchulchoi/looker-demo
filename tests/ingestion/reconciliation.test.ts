@@ -99,6 +99,27 @@ describe('reconciliation service', () => {
     });
   });
 
+  itWithDatabase('creates exactly one recovery job when identical reconciliations race', async () => {
+    const service = new ReconciliationService({
+      adapter: new PagedSourceAdapter([sale(1)]),
+      pool: pool!,
+      sourceSystem: 'mock',
+    });
+
+    await Promise.all([
+      service.reconcile({ type: 'sales', from, to }),
+      service.reconcile({ type: 'sales', from, to }),
+    ]);
+
+    await expect(pool!.query(`
+      select count(*)::int as count from reprocessing_jobs
+      where job_type = 'AUTO_RECONCILIATION' and status in ('PENDING', 'RUNNING')
+    `)).resolves.toMatchObject({ rows: [{ count: 1 }] });
+    await expect(pool!.query(`
+      select count(*)::int as count from reconciliation_results where reprocessing_job_id is not null
+    `)).resolves.toMatchObject({ rows: [{ count: 2 }] });
+  });
+
   itWithDatabase('requires the source ID and exact raw JSON hash to match', async () => {
     const sourceRecord = sale(1);
     await saveRaw(pool!, { ...sourceRecord, payload: { ...sourceRecord.payload, netAmount: 900 } });

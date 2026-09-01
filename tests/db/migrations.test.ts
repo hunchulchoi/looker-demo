@@ -120,6 +120,30 @@ describe('database migrations', () => {
     }
   });
 
+  itWithDatabase('enforces one active automatic reconciliation job for an exact source and range', async () => {
+    const { createPool } = await import('../../src/db/pool.js');
+    const { runMigrations } = await import('../../src/db/migrate.js');
+    const pool = createPool({
+      databaseUrl: databaseUrl!, port: 3000, mockSeed: 'test', generationIntervalMs: 10_000,
+      overlapMinutes: 10, adminPasswordHash: 'test-hash',
+    });
+
+    try {
+      await runMigrations(pool);
+      await pool.query('truncate table reprocessing_jobs restart identity cascade');
+      await pool.query(`
+        insert into reprocessing_jobs (job_type, data_type, source_system, requested_from, requested_to, status, requested_by)
+        values ('AUTO_RECONCILIATION', 'sales', 'mock', '2026-09-01T00:00:00Z', '2026-09-02T00:00:00Z', 'PENDING', 'scheduler')
+      `);
+      await expect(pool.query(`
+        insert into reprocessing_jobs (job_type, data_type, source_system, requested_from, requested_to, status, requested_by)
+        values ('AUTO_RECONCILIATION', 'sales', 'mock', '2026-09-01T00:00:00Z', '2026-09-02T00:00:00Z', 'RUNNING', 'scheduler')
+      `)).rejects.toMatchObject({ code: '23505' });
+    } finally {
+      await pool.end();
+    }
+  });
+
   itWithDatabase('upgrades a pre-fix reprocessing table with the 31-day range limit', async () => {
     const { runMigrations } = await import('../../src/db/migrate.js');
     const schema = 'migration_upgrade_path';

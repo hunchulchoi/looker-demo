@@ -3,7 +3,7 @@ import type { SourceDataType } from '../domain/types.js';
 
 export interface SchedulerLogger {
   warn(event: { event: 'scheduler_overlap_skipped'; schedule: ScheduleName }): void;
-  error?(event: { event: 'scheduler_run_failed'; schedule: ScheduleName; error: string }): void;
+  error?(event: { event: 'scheduler_run_failed'; schedule: ScheduleName; errorType: string }): void;
 }
 
 export interface SchedulerDeps {
@@ -13,6 +13,13 @@ export interface SchedulerDeps {
   now?: () => Date;
   logger?: SchedulerLogger;
   dataTypes?: SourceDataType[];
+  intervals?: Partial<SchedulerIntervals>;
+}
+
+export interface SchedulerIntervals {
+  incrementalMs: number;
+  hourlyReingestMs: number;
+  dailyReconciliationMs: number;
 }
 
 export interface ReconciliationRequest {
@@ -30,33 +37,56 @@ const ONE_DAY = 24 * ONE_HOUR;
 export function startSchedulers(deps: SchedulerDeps): () => Promise<void> {
   const now = deps.now ?? (() => new Date());
   const dataTypes = deps.dataTypes ?? ['sales', 'production', 'discounts'];
-  const active = new Set<ScheduleName>();
+  const intervals = {
+    incrementalMs: Math.max(1, deps.intervals?.incrementalMs ?? TEN_SECONDS),
+    hourlyReingestMs: Math.max(1, deps.intervals?.hourlyReingestMs ?? ONE_HOUR),
+    dailyReconciliationMs: Math.max(1, deps.intervals?.dailyReconciliationMs ?? ONE_DAY),
+  };
+  const queued: Array<{ schedule: ScheduleName; operation: () => Promise<void> }> = [];
+  let active: ScheduleName | undefined;
+  let drainPromise: Promise<void> | undefined;
   let stopped = false;
 
   const run = (schedule: ScheduleName, operation: () => Promise<void>): void => {
     if (stopped) return;
-    if (active.has(schedule)) {
+    if (active === schedule || queued.some((entry) => entry.schedule === schedule)) {
       deps.logger?.warn({ event: 'scheduler_overlap_skipped', schedule });
       return;
     }
-    active.add(schedule);
-    void operation()
-      .catch((error: unknown) => deps.logger?.error?.({
-        event: 'scheduler_run_failed',
-        schedule,
-        error: error instanceof Error ? error.message : 'Unknown scheduler failure',
-      }))
-      .finally(() => active.delete(schedule));
+    queued.push({ schedule, operation });
+    if (!drainPromise) {
+      drainPromise = drain().finally(() => { drainPromise = undefined; });
+    }
+  };
+
+  const drain = async (): Promise<void> => {
+    while (!stopped) {
+      const next = queued.shift();
+      if (!next) return;
+      active = next.schedule;
+      try {
+        await next.operation();
+      } catch (error) {
+        deps.logger?.error?.({
+          event: 'scheduler_run_failed',
+          schedule: next.schedule,
+          errorType: error instanceof Error ? error.name : 'UnknownError',
+        });
+      } finally {
+        active = undefined;
+      }
+    }
   };
 
   const incremental = () => run('incremental', async () => {
-    const instant = now().toISOString();
     await deps.generate();
     if (stopped) return;
+    const to = now();
+    const from = new Date(to.getTime() - TEN_SECONDS);
     await Promise.all(dataTypes.map((type) => deps.ingestion.ingest({
       type,
-      from: instant,
-      to: instant,
+      from: from.toISOString(),
+      to: to.toISOString(),
       mode: 'automatic',
     })));
   });
@@ -81,12 +111,14 @@ export function startSchedulers(deps: SchedulerDeps): () => Promise<void> {
   });
 
   const timers = [
-    setInterval(incremental, TEN_SECONDS),
-    setInterval(hourly, ONE_HOUR),
-    setInterval(daily, ONE_DAY),
+    setInterval(incremental, intervals.incrementalMs),
+    setInterval(hourly, intervals.hourlyReingestMs),
+    setInterval(daily, intervals.dailyReconciliationMs),
   ];
   return async () => {
     stopped = true;
     timers.forEach(clearInterval);
+    queued.length = 0;
+    await drainPromise;
   };
 }

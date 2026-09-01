@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 
 import type { SourceAdapter } from '../adapters/source.js';
 import type { SourceDataType } from '../domain/types.js';
@@ -31,6 +31,8 @@ interface RawIdentity {
   payload_hash: string;
 }
 
+type Queryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>;
+
 export class ReconciliationService {
   constructor(private readonly options: ReconciliationServiceOptions) {}
 
@@ -53,26 +55,36 @@ export class ReconciliationService {
     }
 
     const matched = missing === 0 && mismatched === 0;
-    const reprocessingJobId = matched ? null : await this.findOrCreateRecoveryJob(request);
-    await this.options.pool.query(
-      `insert into reconciliation_results (
-        source_system, data_type, compared_from, compared_to, source_count, database_count,
-        missing_count, mismatched_count, matched, reprocessing_job_id
-      ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [
-        this.options.sourceSystem,
-        request.type,
-        request.from,
-        request.to,
-        source.size,
-        database.size,
-        missing,
-        mismatched,
-        matched,
-        reprocessingJobId,
-      ],
-    );
-    return { sourceCount: source.size, databaseCount: database.size, missing, mismatched, matched, reprocessingJobId };
+    const client = await this.options.pool.connect();
+    try {
+      await client.query('begin');
+      const reprocessingJobId = matched ? null : await this.findOrCreateRecoveryJob(client, request);
+      await client.query(
+        `insert into reconciliation_results (
+          source_system, data_type, compared_from, compared_to, source_count, database_count,
+          missing_count, mismatched_count, matched, reprocessing_job_id
+        ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          this.options.sourceSystem,
+          request.type,
+          request.from,
+          request.to,
+          source.size,
+          database.size,
+          missing,
+          mismatched,
+          matched,
+          reprocessingJobId,
+        ],
+      );
+      await client.query('commit');
+      return { sourceCount: source.size, databaseCount: database.size, missing, mismatched, matched, reprocessingJobId };
+    } catch (error) {
+      await client.query('rollback');
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   private async sourceIdentities(request: ReconciliationRequest): Promise<Map<string, string>> {
@@ -112,27 +124,26 @@ export class ReconciliationService {
     return identities;
   }
 
-  private async findOrCreateRecoveryJob(request: ReconciliationRequest): Promise<number> {
-    const created = await this.options.pool.query<{ id: number }>(
+  private async findOrCreateRecoveryJob(db: Queryable, request: ReconciliationRequest): Promise<number> {
+    const created = await db.query<{ id: string }>(
       `insert into reprocessing_jobs (
         job_type, data_type, source_system, requested_from, requested_to, status, requested_by
-      ) select 'AUTO_RECONCILIATION', $1, $2, $3, $4, 'PENDING', 'scheduler'
-      where not exists (
-        select 1 from reprocessing_jobs
-        where job_type = 'AUTO_RECONCILIATION' and data_type = $1 and source_system = $2
-          and requested_from = $3 and requested_to = $4 and status in ('PENDING', 'RUNNING')
-      ) returning id`,
+      ) values ('AUTO_RECONCILIATION', $1, $2, $3, $4, 'PENDING', 'scheduler')
+      on conflict (data_type, source_system, requested_from, requested_to)
+        where job_type = 'AUTO_RECONCILIATION' and status in ('PENDING', 'RUNNING')
+        do nothing
+      returning id`,
       [request.type, this.options.sourceSystem, request.from, request.to],
     );
-    if (created.rows[0]) return created.rows[0].id;
-    const existing = await this.options.pool.query<{ id: number }>(
+    if (created.rows[0]) return Number(created.rows[0].id);
+    const existing = await db.query<{ id: string }>(
       `select id from reprocessing_jobs
        where job_type = 'AUTO_RECONCILIATION' and data_type = $1 and source_system = $2
          and requested_from = $3 and requested_to = $4 and status in ('PENDING', 'RUNNING')
        order by id limit 1`,
       [request.type, this.options.sourceSystem, request.from, request.to],
     );
-    return existing.rows[0]!.id;
+    return Number(existing.rows[0]!.id);
   }
 }
 

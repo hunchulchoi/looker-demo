@@ -23,6 +23,7 @@ export interface BuildServerOptions {
   latencyMs?: number;
   enableGeneration?: boolean;
   onGeneratorReady?: (generate: () => void) => void;
+  logger?: boolean;
 }
 
 function environmentNumber(name: string, fallback: number): number {
@@ -33,7 +34,7 @@ function environmentNumber(name: string, fallback: number): number {
 }
 
 export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: options.logger ?? false });
   const data =
     options.initialData ??
     generateInitialData(
@@ -77,6 +78,7 @@ async function start(): Promise<void> {
     generationIntervalMs: config.generationIntervalMs,
     enableGeneration: false,
     onGeneratorReady: (next) => { generate = next; },
+    logger: true,
   });
   const pool = createPool(config);
   const repository = new IngestionRepository(pool);
@@ -94,7 +96,7 @@ async function start(): Promise<void> {
     await pool.end();
   });
   await app.listen({ port: config.port, host: '0.0.0.0' });
-  stopSchedulers = startSchedulers({ generate, ingestion, reconciliation });
+  stopSchedulers = startSchedulers({ generate, ingestion, reconciliation, logger: app.log });
 }
 
 if (process.argv[1]?.endsWith('/server.js') || process.argv[1]?.endsWith('/server.ts')) {
