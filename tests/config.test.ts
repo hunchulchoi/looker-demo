@@ -1,13 +1,33 @@
 import { describe, expect, it } from 'vitest';
 
 import { loadConfig } from '../src/config.js';
+import { databasePoolOptions } from '../src/db/pool.js';
 
 describe('loadConfig', () => {
   it('requires database and admin secrets', () => {
-    expect(() => loadConfig({})).toThrow(/DATABASE_URL/);
+    expect(() => loadConfig({ ADMIN_PASSWORD_HASH: 'hashed-admin-password' })).toThrow(/database configuration/i);
     expect(() => loadConfig({ DATABASE_URL: 'postgres://x' })).toThrow(
       /ADMIN_PASSWORD_HASH/,
     );
+  });
+
+  it('keeps special-character database passwords as an opaque Pool field', () => {
+    const config = loadConfig({
+      PGHOST: 'postgres',
+      PGPORT: '5433',
+      PGUSER: 'pos_scm',
+      PGPASSWORD: 'p@ss:/?#% word',
+      PGDATABASE: 'pos_scm_custom',
+      ADMIN_PASSWORD_HASH: 'hashed-admin-password',
+    });
+
+    expect(databasePoolOptions(config)).toEqual({
+      host: 'postgres',
+      port: 5433,
+      user: 'pos_scm',
+      password: 'p@ss:/?#% word',
+      database: 'pos_scm_custom',
+    });
   });
 
   it('applies demo-safe defaults to optional settings', () => {

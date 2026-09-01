@@ -13,6 +13,7 @@ export interface SchedulerDeps {
   now?: () => Date;
   logger?: SchedulerLogger;
   dataTypes?: SourceDataType[];
+  generationIntervalMs?: number;
   intervals?: Partial<SchedulerIntervals>;
 }
 
@@ -38,7 +39,7 @@ export function startSchedulers(deps: SchedulerDeps): () => Promise<void> {
   const now = deps.now ?? (() => new Date());
   const dataTypes = deps.dataTypes ?? ['sales', 'production', 'discounts'];
   const intervals = {
-    incrementalMs: Math.max(1, deps.intervals?.incrementalMs ?? TEN_SECONDS),
+    incrementalMs: Math.max(1, deps.intervals?.incrementalMs ?? deps.generationIntervalMs ?? TEN_SECONDS),
     hourlyReingestMs: Math.max(1, deps.intervals?.hourlyReingestMs ?? ONE_HOUR),
     dailyReconciliationMs: Math.max(1, deps.intervals?.dailyReconciliationMs ?? ONE_DAY),
   };

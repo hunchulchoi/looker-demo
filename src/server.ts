@@ -4,7 +4,7 @@ import { MockHttpSourceAdapter } from './adapters/mock-http-source.js';
 import { registerAdminRoutes, type AdminRouteOptions } from './admin/routes.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db/pool.js';
-import { IngestionRepository } from './db/repositories.js';
+import { IngestionRepository, type IngestionRunResult } from './db/repositories.js';
 import type { GeneratedData } from './domain/types.js';
 import type { SourceDataType } from './domain/types.js';
 import { ReconciliationService } from './ingestion/reconciliation.js';
@@ -30,6 +30,7 @@ export interface BuildServerOptions {
   onClose?: () => void | Promise<void>;
   logger?: boolean;
   admin?: AdminRouteOptions;
+  isReady?: () => boolean;
 }
 
 interface StartupIngestion {
@@ -38,7 +39,14 @@ interface StartupIngestion {
     from: string;
     to: string;
     mode: 'automatic';
-  }): Promise<unknown>;
+  }): Promise<IngestionRunResult>;
+}
+
+export class InitialIngestionError extends Error {
+  constructor(type: SourceDataType, attempts: number, reason: string, cause?: unknown) {
+    super(`Initial ingestion incomplete for ${type} after ${attempts} attempts: ${reason}`, { cause });
+    this.name = 'InitialIngestionError';
+  }
 }
 
 export async function bootstrapInitialIngestion(options: {
@@ -46,18 +54,64 @@ export async function bootstrapInitialIngestion(options: {
   ingestion: StartupIngestion;
   now?: () => Date;
   days?: number;
+  maxAttempts?: number;
 }): Promise<void> {
   const now = options.now ?? (() => new Date());
   await options.generate();
   const to = now();
   const from = new Date(to.getTime() - (options.days ?? 90) * 24 * 60 * 60 * 1_000);
+  const maxAttempts = Math.max(1, options.maxAttempts ?? 3);
   for (const type of ['sales', 'production', 'discounts'] as const) {
-    await options.ingestion.ingest({
-      type,
-      from: from.toISOString(),
-      to: to.toISOString(),
-      mode: 'automatic',
-    });
+    let lastReason = 'unknown failure';
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const result = await options.ingestion.ingest({
+          type,
+          from: from.toISOString(),
+          to: to.toISOString(),
+          mode: 'automatic',
+        });
+        const handled = result.inserted + result.updated + result.unchanged + result.quarantined;
+        if (result.failed === 0 && handled === result.received) {
+          lastError = undefined;
+          break;
+        }
+        lastReason = `received=${result.received}, handled=${handled}, failed=${result.failed}`;
+      } catch (error) {
+        lastError = error;
+        lastReason = error instanceof Error ? error.message : 'unknown ingestion exception';
+      }
+      if (attempt === maxAttempts) throw new InitialIngestionError(type, maxAttempts, lastReason, lastError);
+    }
+  }
+}
+
+export interface InitializeApplicationOptions {
+  app: FastifyInstance;
+  port: number;
+  host?: string;
+  prepare: () => Promise<void>;
+  recover: () => Promise<void>;
+  bootstrap: () => Promise<void>;
+  verify: () => Promise<void>;
+  startSchedulers: () => () => Promise<void>;
+  markReady: () => void;
+}
+
+export async function initializeApplication(options: InitializeApplicationOptions): Promise<() => Promise<void>> {
+  try {
+    await options.prepare();
+    await options.app.listen({ port: options.port, host: options.host ?? '0.0.0.0' });
+    await options.recover();
+    await options.bootstrap();
+    await options.verify();
+    const stopSchedulers = options.startSchedulers();
+    options.markReady();
+    return stopSchedulers;
+  } catch (error) {
+    await options.app.close().catch(() => undefined);
+    throw error;
   }
 }
 
@@ -103,16 +157,18 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     latencyMs: Math.max(0, latencyMs),
   });
   if (options.admin) registerAdminRoutes(app, options.admin);
-  app.get('/health', () => ({ status: 'ok' }));
+  app.get('/health', (_request, reply) => options.isReady?.() === false
+    ? reply.code(503).send({ status: 'initializing' })
+    : reply.send({ status: 'ok' }));
   return app;
 }
 
 async function start(): Promise<void> {
   const config = loadConfig(process.env);
   const sourceNow = (): Date => new Date(Date.now() + config.mockClockOffsetMs);
+  let ready = false;
   let generate = (): void => undefined;
   const pool = createPool(config);
-  await seedCatalogue(pool);
   const repository = new IngestionRepository(pool);
   const source = new MockHttpSourceAdapter({ baseUrl: `http://127.0.0.1:${config.port}` });
   const ingestion = new IngestionService({
@@ -130,6 +186,7 @@ async function start(): Promise<void> {
     clock: sourceNow,
     generationIntervalMs: config.generationIntervalMs,
     enableGeneration: false,
+    isReady: () => ready,
     onGeneratorReady: (next) => { generate = next; },
     onClose: async () => {
       await stopSchedulers?.();
@@ -145,10 +202,23 @@ async function start(): Promise<void> {
         : process.env.ADMIN_SECURE_COOKIES !== 'false',
     },
   });
-  await app.listen({ port: config.port, host: '0.0.0.0' });
-  await reprocessing.start();
-  await bootstrapInitialIngestion({ generate, ingestion, now: sourceNow });
-  stopSchedulers = startSchedulers({ generate, ingestion, reconciliation, now: sourceNow, logger: app.log });
+  stopSchedulers = await initializeApplication({
+    app,
+    port: config.port,
+    prepare: () => seedCatalogue(pool),
+    recover: () => reprocessing.start(),
+    bootstrap: () => bootstrapInitialIngestion({ generate, ingestion, now: sourceNow }),
+    verify: () => assertInitialDataCoverage(pool),
+    startSchedulers: () => startSchedulers({
+      generate,
+      ingestion,
+      reconciliation,
+      now: sourceNow,
+      logger: app.log,
+      generationIntervalMs: config.generationIntervalMs,
+    }),
+    markReady: () => { ready = true; },
+  });
 }
 
 async function seedCatalogue(pool: ReturnType<typeof createPool>): Promise<void> {
@@ -168,6 +238,29 @@ async function seedCatalogue(pool: ReturnType<typeof createPool>): Promise<void>
       [product.id, product.name, category?.name ?? product.categoryId],
     );
   }
+}
+
+async function assertInitialDataCoverage(pool: ReturnType<typeof createPool>): Promise<void> {
+  const result = await pool.query<{
+    sales_count: string;
+    production_count: string;
+    discounts_count: string;
+    coverage_days: string | null;
+  }>(`
+    select
+      (select count(*) from sales)::text as sales_count,
+      (select count(*) from production)::text as production_count,
+      (select count(*) from discounts)::text as discounts_count,
+      (select extract(epoch from max(occurred_at) - min(occurred_at)) / 86400 from sales)::text
+        as coverage_days
+  `);
+  const row = result.rows[0];
+  const complete = row
+    && Number(row.sales_count) > 0
+    && Number(row.production_count) > 0
+    && Number(row.discounts_count) > 0
+    && Number(row.coverage_days) >= 89;
+  if (!complete) throw new Error('Initial 90-day database coverage is incomplete');
 }
 
 if (process.argv[1]?.endsWith('/server.js') || process.argv[1]?.endsWith('/server.ts')) {

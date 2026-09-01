@@ -14,7 +14,7 @@ datasources:
     isDefault: true
     editable: false
     jsonData:
-      database: pos_scm
+      database: ${POSTGRES_DB}
       sslmode: disable
       postgresVersion: 1600
       timescaledb: false

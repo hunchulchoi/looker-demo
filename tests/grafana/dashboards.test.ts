@@ -67,6 +67,7 @@ describe('Grafana provisioning', () => {
 
     expect(datasource).toMatch(/uid:\s*pos-scm-postgres/);
     expect(datasource).toMatch(/user:\s*grafanareader/);
+    expect(datasource).toMatch(/database:\s*\$\{POSTGRES_DB\}/);
     expect(datasource).toMatch(/sslmode:\s*disable/);
     expect(datasource).toMatch(/timescaledb:\s*false/);
     expect(dashboards).toContain('/var/lib/grafana/dashboards');

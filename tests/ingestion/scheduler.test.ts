@@ -17,6 +17,23 @@ describe('ingestion scheduler', () => {
     vi.useRealTimers();
   });
 
+  it('uses the deployed generation interval for incremental scheduling', async () => {
+    vi.useFakeTimers();
+    const generate = vi.fn();
+    const stop = startSchedulers({
+      generate,
+      ingestion: { ingest: vi.fn().mockResolvedValue(undefined) },
+      reconciliation: { reconcile: vi.fn().mockResolvedValue(undefined) },
+      generationIntervalMs: 5_000,
+    });
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(generate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(generate).toHaveBeenCalledTimes(1);
+    await stop();
+  });
+
   it('generates and incrementally ingests every ten seconds, reingests 24 hours hourly, and reconciles seven days daily', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);

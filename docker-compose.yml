@@ -27,7 +27,11 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://pos_scm:${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-pos_scm}
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: pos_scm
+      PGPASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}
+      PGDATABASE: ${POSTGRES_DB:-pos_scm}
       PORT: 3000
       MOCK_SEED: ${MOCK_SEED:-pos-scm-demo}
       MOCK_ERROR_RATE: ${MOCK_ERROR_RATE:-0}
@@ -58,6 +62,7 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER is required}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
       GRAFANA_READER_PASSWORD: ${GRAFANA_READER_PASSWORD:?GRAFANA_READER_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-pos_scm}
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:3000/api/health | grep -q '\"database\"'"]
       interval: 5s

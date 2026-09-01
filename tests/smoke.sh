@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-project_name="${COMPOSE_PROJECT_NAME:-pos_scm_smoke_$$}"
+inherited_project_name="${COMPOSE_PROJECT_NAME:-}"
+if [[ -n "$inherited_project_name" ]]; then
+  printf 'Unsafe COMPOSE_PROJECT_NAME inherited value refused: %s\n' "$inherited_project_name" >&2
+  exit 2
+fi
+project_name="${SMOKE_PROJECT_NAME:-pos_scm_smoke_$$}"
+if [[ ! "$project_name" =~ ^pos_scm_smoke_[a-z0-9][a-z0-9_-]{0,39}$ ]]; then
+  printf 'Unsafe SMOKE_PROJECT_NAME refused: %s\n' "$project_name" >&2
+  exit 2
+fi
 evidence_dir="${SMOKE_EVIDENCE_DIR:-/tmp/pos-scm-smoke-evidence}"
 backup_dir="${SMOKE_BACKUP_DIR:-/tmp/pos-scm-smoke-backups-$$}"
 restore_database="pos_scm_restore_smoke_$$"
@@ -12,10 +21,10 @@ free_port() {
 }
 
 export COMPOSE_PROJECT_NAME="$project_name"
-export POSTGRES_DB="${POSTGRES_DB:-pos_scm}"
+export POSTGRES_DB="${POSTGRES_DB:-pos_scm_smoke}"
 export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-smoke-postgres-password}"
-export APP_DB_PASSWORD="${APP_DB_PASSWORD:-smoke-app-password}"
-export GRAFANA_READER_PASSWORD="${GRAFANA_READER_PASSWORD:-smoke-reader-password}"
+export APP_DB_PASSWORD="${APP_DB_PASSWORD:-smoke-app:p@ss/word?#%}"
+export GRAFANA_READER_PASSWORD="${GRAFANA_READER_PASSWORD:-smoke-reader:p@ss/word?#%}"
 export GRAFANA_ADMIN_USER="${GRAFANA_ADMIN_USER:-smoke-admin}"
 export GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-smoke-grafana-password}"
 export ADMIN_PASSWORD="${ADMIN_PASSWORD:-smoke-admin-password}"
@@ -113,6 +122,11 @@ coverage_days="$(sql "select extract(day from max(occurred_at) - min(occurred_at
 [[ "$(sql "select count(*) from v_overview_daily")" -gt 0 ]] || fail 'analytics views have no rows'
 pass 'initial load contains 90-day source coverage and populated analytics views'
 
+wait_for_sql "select case when count(*) >= 4 then 'ready' else 'waiting' end from ingestion_runs where data_type = 'sales'" ready 30
+scheduler_gap_seconds="$(sql "with recent as (select started_at from ingestion_runs where data_type = 'sales' order by started_at desc limit 3), ordered as (select started_at, lag(started_at) over (order by started_at) as previous_at from recent) select ceil(max(extract(epoch from started_at - previous_at)))::int from ordered")"
+(( scheduler_gap_seconds <= 8 )) || fail "configured 5-second scheduler interval was not applied (observed ${scheduler_gap_seconds}s)"
+pass "configured generation interval drives the scheduler (${scheduler_gap_seconds}s maximum observed gap)"
+
 sales_before="$(sql 'select count(*) from sales')"
 sleep 20
 sales_after="$(sql 'select count(*) from sales')"
@@ -130,6 +144,8 @@ pass 'Grafana reader is restricted to analytics views'
 
 datasource_count="$(curl --fail --silent --show-error --user "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD" "$grafana_url/api/datasources" | node -e 'let body=""; process.stdin.on("data", chunk => body += chunk).on("end", () => process.stdout.write(String(JSON.parse(body).length)))')"
 [[ "$datasource_count" == '1' ]] || fail "Grafana exposed ${datasource_count} datasources, expected 1"
+datasource_database="$(curl --fail --silent --show-error --user "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD" "$grafana_url/api/datasources/uid/pos-scm-postgres" | node -e 'let body=""; process.stdin.on("data", chunk => body += chunk).on("end", () => process.stdout.write(JSON.parse(body).jsonData.database || ""))')"
+[[ "$datasource_database" == "$POSTGRES_DB" ]] || fail "Grafana datasource database is ${datasource_database}, expected ${POSTGRES_DB}"
 dashboard_count="$(curl --fail --silent --show-error --user "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD" "$grafana_url/api/search?type=dash-db" | node -e 'let body=""; process.stdin.on("data", chunk => body += chunk).on("end", () => process.stdout.write(String(JSON.parse(body).length)))')"
 [[ "$dashboard_count" == '5' ]] || fail "Grafana exposed ${dashboard_count} dashboards, expected 5"
 datasource_health="$(curl --fail --silent --show-error --user "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD" "$grafana_url/api/datasources/uid/pos-scm-postgres/health" | node -e 'let body=""; process.stdin.on("data", chunk => body += chunk).on("end", () => process.stdout.write(JSON.parse(body).status || ""))')"
@@ -181,6 +197,8 @@ if scripts/restore.sh "$backup_dir/missing.dump" "$restore_database" >/dev/null 
 fi
 stale_backup="$backup_dir/pos_scm_20000101T000000Z_stale.dump"
 touch -d '31 days ago' "$stale_backup"
+compose stop app >/dev/null
+sales_at_backup="$(sql 'select count(*) from sales')"
 backup_path="$(BACKUP_DIR="$backup_dir" BACKUP_RETENTION_DAYS=30 scripts/backup.sh)"
 [[ -s "$backup_path" ]] || fail "backup file was not created: ${backup_path}"
 [[ ! -e "$stale_backup" ]] || fail 'backup retention did not remove a file older than 30 days'
@@ -191,7 +209,7 @@ if scripts/restore.sh --confirm "$invalid_backup" "$restore_database" >/dev/null
 fi
 scripts/restore.sh --confirm "$backup_path" "$restore_database"
 restored_sales="$(compose exec -T postgres psql --username postgres --dbname "$restore_database" --no-align --tuples-only --command 'select count(*) from sales' | tr -d '[:space:]')"
-[[ "$restored_sales" == "$sales_after_restart" ]] || fail "restore row count differs (${restored_sales} != ${sales_after_restart})"
+[[ "$restored_sales" == "$sales_at_backup" ]] || fail "restore row count differs (${restored_sales} != ${sales_at_backup})"
 pass 'custom-format backup restored into a temporary database with matching data'
 
 printf 'ALL SMOKE CHECKS PASSED\n'
