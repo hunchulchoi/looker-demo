@@ -67,6 +67,7 @@ function createSale(
   createdAt: string,
   items: SalePayload['items'],
   discountAmount: number,
+  paymentMethod: SalePayload['paymentMethod'],
 ): SourceRecord<SalePayload> {
   const grossAmount = items.reduce((sum, item) => sum + item.amount, 0);
   return {
@@ -77,6 +78,7 @@ function createSale(
     status: 'completed',
     payload: {
       orderNumber: `ORD-${id.toUpperCase()}`,
+      paymentMethod,
       items,
       grossAmount,
       discountAmount,
@@ -107,6 +109,7 @@ function createAdjustment(
     status: kind === 'cancellation' ? 'cancelled' : 'adjusted',
     payload: {
       orderNumber: `ADJ-${original.payload.orderNumber}`,
+      paymentMethod: original.payload.paymentMethod,
       items: [],
       grossAmount: -amount,
       discountAmount: 0,
@@ -138,13 +141,21 @@ function appendProduction(
       const wasteQuantity = Math.floor(random() * 3);
       const actualQuantity = plannedQuantity - wasteQuantity + Math.floor(random() * 3);
       const createdAt = isoAt(day, 4 + categoryIndex, 0);
+      const wasteReasons = ['overproduction', 'quality', 'expiration', 'handling'];
       records.push({
         id: `production-${sourceDay}-${store.id}-${category.id}`,
         storeId: store.id,
         createdAt,
         updatedAt: addMinutes(createdAt, 30),
         status: 'completed',
-        payload: { productId: product.id, plannedQuantity, actualQuantity, wasteQuantity },
+        payload: {
+          productId: product.id,
+          plannedQuantity,
+          actualQuantity,
+          wasteQuantity,
+          wasteReason: wasteQuantity === 0 ? 'none' : wasteReasons[(ordinal + categoryIndex) % wasteReasons.length],
+          unitCost: Math.max(1, Math.round(product.unitPrice * 0.35)),
+        },
       });
     }
   }
@@ -157,9 +168,11 @@ function appendSales(
 ): void {
   const sourceDay = dayKey(day);
   const ordinal = dayOrdinal(day);
+  const isWeekend = day.getUTCDay() === 0 || day.getUTCDay() === 6;
+  const paymentMethods: SalePayload['paymentMethod'][] = ['card', 'cash', 'mobile', 'voucher'];
   let saleIndex = 0;
   for (const [storeIndex, store] of STORES.entries()) {
-    const count = 3 + Math.round(store.weight * 2);
+    const count = 3 + Math.round(store.weight * 2) + (isWeekend ? 2 : 0);
     for (let orderIndex = 0; orderIndex < count; orderIndex += 1) {
       const product = PRODUCTS[(ordinal * 7 + storeIndex * 3 + orderIndex) % PRODUCTS.length];
       const hour = 8 + ((orderIndex * 3 + storeIndex) % 12);
@@ -173,6 +186,7 @@ function appendSales(
         createdAt,
         items,
         discountAmount,
+        paymentMethods[(saleIndex + storeIndex) % paymentMethods.length],
       );
       data.sales.push(sale);
       if (discountAmount > 0) {
@@ -229,6 +243,7 @@ export function generateTick(seed: string, now: Date, sequence: number): Generat
     createdAt,
     saleItems(random, product),
     0,
+    (['card', 'cash', 'mobile', 'voucher'] as const)[sequence % 4],
   );
   data.sales.push(sale);
   data.production.push({
@@ -237,7 +252,14 @@ export function generateTick(seed: string, now: Date, sequence: number): Generat
     createdAt,
     updatedAt: createdAt,
     status: 'completed',
-    payload: { productId: product.id, plannedQuantity: 10, actualQuantity: 10, wasteQuantity: 0 },
+    payload: {
+      productId: product.id,
+      plannedQuantity: 10,
+      actualQuantity: 10,
+      wasteQuantity: 0,
+      wasteReason: 'none',
+      unitCost: Math.max(1, Math.round(product.unitPrice * 0.35)),
+    },
   });
   return data;
 }

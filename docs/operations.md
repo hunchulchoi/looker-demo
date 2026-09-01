@@ -177,8 +177,12 @@ test -r "$PG_BACKUP" -a -s "$PG_BACKUP"
 test -r "$GRAFANA_BACKUP" -a -s "$GRAFANA_BACKUP"
 docker compose up -d postgres --wait
 scripts/restore.sh --confirm "$PG_BACKUP" "$RESTORED_DATABASE"
-export POSTGRES_DB="$RESTORED_DATABASE"
+sed -i "s/^POSTGRES_DB=.*/POSTGRES_DB=$RESTORED_DATABASE/" .env
+grep -Fx "POSTGRES_DB=$RESTORED_DATABASE" .env
+unset POSTGRES_DB
 ```
+
+복구 DB 선택은 현재 shell의 `export`에만 두지 않는다. 위처럼 권한이 제한된 `.env`에 먼저 영구 반영하고 확인한 뒤 shell override를 지워야 재부팅·새 로그인·Compose 재생성 뒤에도 앱과 Grafana가 같은 DB를 선택한다.
 
 Grafana는 아직 시작하지 않은 상태에서 상태를 복구한다. backup 당시 값과 다른 새 credential을 승인받아 secret manager와 `.env`의 `GRAFANA_ADMIN_PASSWORD`에 먼저 기록하고, 같은 값을 prompt에 입력한다. 이어 앱·Grafana를 빌드해 세 서비스 health와 복구 DB를 검증한다.
 
@@ -189,7 +193,7 @@ export GRAFANA_NEW_ADMIN_PASSWORD
 scripts/grafana-reset-admin.sh
 docker compose up -d --build --wait
 docker compose ps
-docker compose exec -T postgres psql -U postgres -d "$POSTGRES_DB" -c 'select count(*) from sales'
+docker compose exec -T postgres psql -U postgres -d "$RESTORED_DATABASE" -c 'select count(*) from sales'
 curl --fail http://localhost:3000/health
 curl --fail http://localhost:3001/api/health
 curl --fail --user "$GRAFANA_ADMIN_USER:$GRAFANA_NEW_ADMIN_PASSWORD" \
@@ -217,7 +221,7 @@ docker compose up -d --build --wait
 curl --fail http://localhost:3000/health
 ```
 
-DB까지 rollback해야 한다면 새 호스트의 앱·Grafana를 중지하고, 전환 전 PostgreSQL dump를 **다른 새 DB 이름**으로 `scripts/restore.sh --confirm` 복구한 뒤 `POSTGRES_DB`를 그 이름으로 바꾼다. Grafana도 전환 전 archive로 `scripts/grafana-restore.sh --confirm` 복구한다. 운영 DB 또는 volume을 덮어쓰거나 삭제하지 않는다.
+DB까지 rollback해야 한다면 새 호스트의 앱·Grafana를 중지하고, 전환 전 PostgreSQL dump를 **다른 새 DB 이름**으로 `scripts/restore.sh --confirm` 복구한 뒤 `.env`의 `POSTGRES_DB`를 그 이름으로 영구 변경하고 `grep -Fx`로 확인한다. shell의 `POSTGRES_DB`는 `unset`한 뒤 Compose를 재생성한다. Grafana도 전환 전 archive로 `scripts/grafana-restore.sh --confirm` 복구한다. 운영 DB 또는 volume을 덮어쓰거나 삭제하지 않는다.
 
 이 절차는 같은 source adapter release의 새 호스트 복구용이다. Mock → 실 API 첫 전환 rollback에는 직전 Mock release를 vendor 데이터가 기록된 DB에 절대 연결하지 않는다. [실 API 연동 가이드의 격리 DB 전환·rollback](data-integration.md#6-mock-실-api-어댑터-교체-절차)에 따라 pre-cutover dump의 새 clone과 pre-cutover config/Grafana만 사용하고, 실패 vendor 기간 데이터는 별도로 격리한다.
 
@@ -240,6 +244,43 @@ curl --fail http://localhost:3000/health
 - 관리자는 개인별 계정을 발급하고 공유 계정을 피한다. 최소 권한(Viewer/Editor/Admin)을 적용한다.
 - DB 데이터소스는 `grafanareader`를 사용하며 적재 테이블 직접 조회가 금지되어 있다. `GRAFANA_READER_PASSWORD`를 교체하면 DB role과 `.env`를 함께 변경하고 Grafana를 재생성한다.
 - 프로비저닝된 대시보드는 `allowUiUpdates: false`다. 영구 변경은 `grafana/dashboards/*.json`에 반영하고 Git 리뷰·테스트 후 배포한다.
+
+### PostgreSQL 앱·조회 역할 비밀번호 교체
+
+아래 순서는 URL 구분자가 없는 `base64url` 새 비밀번호를 생성해 DB role과 `.env`를 같은 변경 창구에서 갱신한다. 먼저 앱 role을 바꾸고 앱을 재생성·검증한 뒤, 조회 role을 바꾸고 Grafana를 재생성·검증한다. 중간 실패 시 다음 role로 진행하지 않고 기존 컨테이너와 승인된 직전 secret으로 복구한다.
+
+```bash
+cp .env .env.before-role-rotation
+chmod 600 .env .env.before-role-rotation
+
+NEW_APP_DB_PASSWORD="$(docker run --rm node:22-bookworm-slim node -e 'process.stdout.write(require("node:crypto").randomBytes(36).toString("base64url"))')"
+export NEW_APP_DB_PASSWORD
+docker compose exec -T postgres psql -U postgres -d "$POSTGRES_DB" \
+  --set=app_password="$NEW_APP_DB_PASSWORD" <<'SQL'
+SELECT format('ALTER ROLE pos_scm PASSWORD %L', :'app_password') \gexec
+SQL
+sed -i "s|^APP_DB_PASSWORD=.*|APP_DB_PASSWORD=$NEW_APP_DB_PASSWORD|" .env
+grep -q '^APP_DB_PASSWORD=.' .env
+unset APP_DB_PASSWORD
+docker compose up -d --no-deps --force-recreate app
+curl --fail http://localhost:3000/health
+unset NEW_APP_DB_PASSWORD
+
+NEW_GRAFANA_READER_PASSWORD="$(docker run --rm node:22-bookworm-slim node -e 'process.stdout.write(require("node:crypto").randomBytes(36).toString("base64url"))')"
+export NEW_GRAFANA_READER_PASSWORD
+docker compose exec -T postgres psql -U postgres -d "$POSTGRES_DB" \
+  --set=reader_password="$NEW_GRAFANA_READER_PASSWORD" <<'SQL'
+SELECT format('ALTER ROLE grafanareader PASSWORD %L', :'reader_password') \gexec
+SQL
+sed -i "s|^GRAFANA_READER_PASSWORD=.*|GRAFANA_READER_PASSWORD=$NEW_GRAFANA_READER_PASSWORD|" .env
+grep -q '^GRAFANA_READER_PASSWORD=.' .env
+unset GRAFANA_READER_PASSWORD
+docker compose up -d --no-deps --force-recreate grafana
+curl --fail http://localhost:3001/api/datasources/uid/pos-scm-postgres/health
+unset NEW_GRAFANA_READER_PASSWORD
+```
+
+두 새 값을 조직 secret manager에도 같은 시점에 반영하고 `.env.before-role-rotation`은 검증이 끝난 뒤 조직의 비밀파일 폐기 절차로 제거한다. 명령에 `set -x`를 사용하거나 terminal transcript에 값을 남기지 않는다.
 
 ## 8. 장애 대응표
 

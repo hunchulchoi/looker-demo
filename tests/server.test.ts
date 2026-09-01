@@ -1,9 +1,12 @@
+import { EventEmitter } from 'node:events';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   bootstrapInitialIngestion,
   buildServer,
   initializeApplication,
+  installGracefulShutdown,
 } from '../src/server.js';
 
 describe('application startup ingestion', () => {
@@ -102,5 +105,35 @@ describe('application startup ingestion', () => {
 
     expect(app.server.listening).toBe(false);
     expect(resourceClosed).toBe(true);
+  });
+
+  it.each(['SIGTERM', 'SIGINT'] as const)('closes once and drains hooks on %s', async (signal) => {
+    const signals = new EventEmitter();
+    let beginClose = (): void => undefined;
+    const closing = new Promise<void>((resolve) => { beginClose = resolve; });
+    let finishDrain = (): void => undefined;
+    const draining = new Promise<void>((resolve) => { finishDrain = resolve; });
+    const drained = vi.fn();
+    const app = buildServer({
+      enableGeneration: false,
+      onClose: async () => {
+        beginClose();
+        await draining;
+        drained();
+      },
+    });
+    await app.ready();
+    const close = vi.spyOn(app, 'close');
+
+    const removeHandlers = installGracefulShutdown(app, signals);
+    signals.emit(signal);
+    await closing;
+    signals.emit(signal === 'SIGTERM' ? 'SIGINT' : 'SIGTERM');
+
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(drained).not.toHaveBeenCalled();
+    finishDrain();
+    await vi.waitFor(() => expect(drained).toHaveBeenCalledOnce());
+    removeHandlers();
   });
 });

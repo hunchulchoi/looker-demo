@@ -7,6 +7,7 @@ import type { SourceAdapter, SourceQuery } from '../../src/adapters/source.js';
 import { createOrReuseRecoveryJob, ReconciliationService } from '../../src/ingestion/reconciliation.js';
 import type { SalePayload, SourceDataType, SourcePage, SourceRecord } from '../../src/domain/types.js';
 import { runMigrations } from '../../src/db/migrate.js';
+import { ReprocessingService } from '../../src/reprocessing/service.js';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const itWithDatabase = databaseUrl ? it : it.skip;
@@ -22,6 +23,7 @@ function sale(index: number): SourceRecord<SalePayload> {
     status: 'completed',
     payload: {
       orderNumber: `ORD-${index}`,
+      paymentMethod: 'card',
       items: [{ productId: 'product-1', quantity: 1, unitPrice: 1000, amount: 1000 }],
       grossAmount: 1000,
       discountAmount: 0,
@@ -57,6 +59,19 @@ async function saveRaw(pool: Pool, record: SourceRecord<unknown>): Promise<void>
   );
 }
 
+async function saveSale(pool: Pool, record: SourceRecord<SalePayload>): Promise<void> {
+  const item = record.payload.items[0]!;
+  await pool.query(
+    `insert into sales (
+      source_system, source_record_id, store_id, product_id, occurred_at, status, quantity,
+      gross_amount, discount_amount, net_amount, payload, source_created_at, source_updated_at
+    ) values ('mock', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12)`,
+    [record.id, record.storeId, item.productId, record.createdAt, record.status, item.quantity,
+      record.payload.grossAmount, record.payload.discountAmount, record.payload.netAmount,
+      JSON.stringify(record.payload), record.createdAt, record.updatedAt],
+  );
+}
+
 describe('reconciliation service', () => {
   let pool: Pool | undefined;
 
@@ -64,7 +79,10 @@ describe('reconciliation service', () => {
     if (!databaseUrl) return;
     pool = new Pool({ connectionString: databaseUrl });
     await runMigrations(pool);
-    await pool.query('truncate table raw_records, reprocessing_jobs, reconciliation_results restart identity cascade');
+    await pool.query(`
+      truncate table raw_records, sales, production, discounts, quarantined_records,
+        ingestion_runs, reprocessing_jobs, reconciliation_results restart identity cascade
+    `);
   });
 
   afterEach(async () => {
@@ -88,6 +106,7 @@ describe('reconciliation service', () => {
   itWithDatabase('records one missing source record and creates one deduplicated automatic recovery job', async () => {
     const records = Array.from({ length: 100 }, (_, index) => sale(index));
     await Promise.all(records.slice(0, 99).map((record) => saveRaw(pool!, record)));
+    await Promise.all(records.slice(0, 99).map((record) => saveSale(pool!, record)));
     const service = new ReconciliationService({
       adapter: new PagedSourceAdapter(records),
       pool: pool!,
@@ -164,6 +183,7 @@ describe('reconciliation service', () => {
   itWithDatabase('requires the source ID and exact raw JSON hash to match', async () => {
     const sourceRecord = sale(1);
     await saveRaw(pool!, { ...sourceRecord, payload: { ...sourceRecord.payload, netAmount: 900 } });
+    await saveSale(pool!, sourceRecord);
     const service = new ReconciliationService({
       adapter: new PagedSourceAdapter([sourceRecord]),
       pool: pool!,
@@ -177,5 +197,99 @@ describe('reconciliation service', () => {
       missing: 0,
       mismatched: 1,
     });
+  });
+
+  itWithDatabase('treats a missing normalized row or an unresolved quarantine as a mismatch', async () => {
+    const missingNormalized = sale(1);
+    const quarantined = sale(2);
+    await Promise.all([saveRaw(pool!, missingNormalized), saveRaw(pool!, quarantined)]);
+    await saveSale(pool!, quarantined);
+    const run = await pool!.query<{ id: string }>(`
+      insert into ingestion_runs (
+        run_type, data_type, source_system, status, requested_from, requested_to
+      ) values ('AUTOMATIC', 'sales', 'mock', 'SUCCEEDED', $1, $2) returning id
+    `, [from, to]);
+    await pool!.query(`
+      insert into quarantined_records (
+        ingestion_run_id, source_system, data_type, source_record_id, payload, reason, identity_key
+      ) values ($1, 'mock', 'sales', $2, $3::jsonb, 'invalid', 'id:' || $2)
+    `, [run.rows[0]!.id, quarantined.id, JSON.stringify(quarantined)]);
+    const service = new ReconciliationService({
+      adapter: new PagedSourceAdapter([missingNormalized, quarantined]),
+      pool: pool!,
+      sourceSystem: 'mock',
+    });
+
+    await expect(service.reconcile({ type: 'sales', from, to })).resolves.toMatchObject({
+      matched: false,
+      sourceCount: 2,
+      databaseCount: 2,
+      missing: 0,
+      mismatched: 2,
+    });
+  });
+
+  itWithDatabase('uses the ingestion retry policy while fetching source pages', async () => {
+    const fetchPage = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('temporary'), { statusCode: 503 }))
+      .mockResolvedValueOnce({ items: [], nextCursor: null });
+    const service = new ReconciliationService({
+      adapter: { fetchPage },
+      pool: pool!,
+      sourceSystem: 'mock',
+      retry: { maxAttempts: 2, sleep: async () => undefined },
+    });
+
+    await expect(service.reconcile({ type: 'sales', from, to })).resolves.toMatchObject({ matched: true });
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+  });
+
+  itWithDatabase('ignores persisted mock-only tick rows that cannot be reconstructed after restart', async () => {
+    const tick = { ...sale(1), id: 'tick-sale-20260901120015000-000001' };
+    await saveRaw(pool!, tick);
+    await saveSale(pool!, tick);
+    const service = new ReconciliationService({
+      adapter: new PagedSourceAdapter([]),
+      pool: pool!,
+      sourceSystem: 'mock',
+    });
+
+    await expect(service.reconcile({ type: 'sales', from, to })).resolves.toMatchObject({
+      matched: true,
+      sourceCount: 0,
+      databaseCount: 0,
+      missing: 0,
+      mismatched: 0,
+      reprocessingJobId: null,
+    });
+    await expect(pool!.query('select count(*)::int as count from reprocessing_jobs')).resolves.toMatchObject({
+      rows: [{ count: 0 }],
+    });
+  });
+
+  itWithDatabase('wakes reprocessing as soon as it commits an automatic recovery job', async () => {
+    let ingestionCalls = 0;
+    const reprocessing = new ReprocessingService({
+      pool: pool!,
+      sourceSystem: 'mock',
+      ingestion: {
+        ingest: async () => {
+          ingestionCalls += 1;
+          return { received: 0, inserted: 0, updated: 0, unchanged: 0, quarantined: 0, failed: 0 };
+        },
+      },
+    });
+    const service = new ReconciliationService({
+      adapter: new PagedSourceAdapter([sale(1)]),
+      pool: pool!,
+      sourceSystem: 'mock',
+      onRecoveryJobAvailable: () => reprocessing.enqueue(),
+    });
+
+    const result = await service.reconcile({ type: 'sales', from, to });
+
+    expect(ingestionCalls).toBe(1);
+    await expect(reprocessing.get(result.reprocessingJobId!)).resolves.toMatchObject({ status: 'SUCCEEDED' });
+    await reprocessing.stop();
   });
 });

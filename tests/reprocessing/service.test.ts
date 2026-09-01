@@ -235,6 +235,44 @@ describeWithDatabase('manual reprocessing service', () => {
     expect((await service.list()).map((job) => job.status)).toEqual(['SUCCEEDED', 'SUCCEEDED']);
   });
 
+  it('skips an overlapping oldest pending job and drains another eligible job', async () => {
+    const processedTypes: string[] = [];
+    const service = new ReprocessingService({
+      pool,
+      sourceSystem: 'mock',
+      ingestion: {
+        ingest: async (request) => {
+          processedTypes.push(request.type);
+          return emptyResult();
+        },
+      },
+    });
+    await pool.query(`
+      insert into reprocessing_jobs (
+        job_type, data_type, source_system, store_id, requested_from, requested_to,
+        status, requested_by, started_at, worker_id, lease_expires_at
+      ) values
+        ('MANUAL', 'sales', 'mock', 'store-1', '2026-08-01', '2026-08-03',
+          'RUNNING', 'other', now(), 'other-worker', now() + interval '1 hour'),
+        ('MANUAL', 'sales', 'mock', 'store-1', '2026-08-02', '2026-08-04',
+          'PENDING', 'admin', null, null, null),
+        ('MANUAL', 'production', 'mock', 'store-1', '2026-08-02', '2026-08-04',
+          'PENDING', 'admin', null, null, null)
+    `);
+
+    await service.runUntilIdle();
+
+    expect(processedTypes).toEqual(['production']);
+    await expect(pool.query(`
+      select data_type, status from reprocessing_jobs order by id
+    `)).resolves.toMatchObject({ rows: [
+      { data_type: 'sales', status: 'RUNNING' },
+      { data_type: 'sales', status: 'PENDING' },
+      { data_type: 'production', status: 'SUCCEEDED' },
+    ] });
+    await pool.query(`update reprocessing_jobs set status = 'FAILED' where status = 'RUNNING'`);
+  });
+
   it('recovers stale persisted jobs on startup once and audits the safe policy', async () => {
     let calls = 0;
     const service = new ReprocessingService({
@@ -427,12 +465,12 @@ describeWithDatabase('manual reprocessing service', () => {
       {
         id: 'sale-fence-1', storeId: 'store-gangnam', createdAt: '2026-08-01T00:10:00Z',
         updatedAt: '2026-08-01T00:10:00Z', status: 'completed',
-        payload: { orderNumber: 'ORD-1', items: [], grossAmount: 1000, discountAmount: 0, netAmount: 1000 },
+        payload: { orderNumber: 'ORD-1', paymentMethod: 'card', items: [{ productId: 'product-1', quantity: 1, unitPrice: 1000, amount: 1000 }], grossAmount: 1000, discountAmount: 0, netAmount: 1000 },
       },
       {
         id: 'sale-fence-2', storeId: 'store-gangnam', createdAt: '2026-08-01T00:20:00Z',
         updatedAt: '2026-08-01T00:20:00Z', status: 'completed',
-        payload: { orderNumber: 'ORD-2', items: [], grossAmount: 2000, discountAmount: 0, netAmount: 2000 },
+        payload: { orderNumber: 'ORD-2', paymentMethod: 'card', items: [{ productId: 'product-1', quantity: 1, unitPrice: 2000, amount: 2000 }], grossAmount: 2000, discountAmount: 0, netAmount: 2000 },
       },
     ];
     const ingestion = new IngestionService({
@@ -638,7 +676,7 @@ describeWithDatabase('manual reprocessing service', () => {
               createdAt: '2026-08-01T00:10:00Z', updatedAt: '2026-08-01T00:10:00Z',
               status: 'completed',
               payload: {
-                orderNumber: 'ORD-STOP-HB', items: [], grossAmount: 1000,
+                orderNumber: 'ORD-STOP-HB', paymentMethod: 'card', items: [{ productId: 'product-1', quantity: 1, unitPrice: 1000, amount: 1000 }], grossAmount: 1000,
                 discountAmount: 0, netAmount: 1000,
               },
             }],
@@ -731,12 +769,12 @@ describeWithDatabase('manual reprocessing service', () => {
       {
         id: 'sale-cancel-1', storeId: 'store-gangnam', createdAt: '2026-08-01T00:10:00Z',
         updatedAt: '2026-08-01T00:10:00Z', status: 'completed',
-        payload: { orderNumber: 'ORD-C1', items: [], grossAmount: 1000, discountAmount: 0, netAmount: 1000 },
+        payload: { orderNumber: 'ORD-C1', paymentMethod: 'card', items: [{ productId: 'product-1', quantity: 1, unitPrice: 1000, amount: 1000 }], grossAmount: 1000, discountAmount: 0, netAmount: 1000 },
       },
       {
         id: 'sale-cancel-2', storeId: 'store-gangnam', createdAt: '2026-08-01T00:20:00Z',
         updatedAt: '2026-08-01T00:20:00Z', status: 'completed',
-        payload: { orderNumber: 'ORD-C2', items: [], grossAmount: 2000, discountAmount: 0, netAmount: 2000 },
+        payload: { orderNumber: 'ORD-C2', paymentMethod: 'card', items: [{ productId: 'product-1', quantity: 1, unitPrice: 2000, amount: 2000 }], grossAmount: 2000, discountAmount: 0, netAmount: 2000 },
       },
     ];
     const ingestion = new IngestionService({
@@ -797,12 +835,12 @@ describeWithDatabase('manual reprocessing service', () => {
       {
         id: 'sale-stop-1', storeId: 'store-gangnam', createdAt: '2026-08-01T00:10:00Z',
         updatedAt: '2026-08-01T00:10:00Z', status: 'completed',
-        payload: { orderNumber: 'ORD-S1', items: [], grossAmount: 1000, discountAmount: 0, netAmount: 1000 },
+        payload: { orderNumber: 'ORD-S1', paymentMethod: 'card', items: [{ productId: 'product-1', quantity: 1, unitPrice: 1000, amount: 1000 }], grossAmount: 1000, discountAmount: 0, netAmount: 1000 },
       },
       {
         id: 'sale-stop-2', storeId: 'store-gangnam', createdAt: '2026-08-01T00:20:00Z',
         updatedAt: '2026-08-01T00:20:00Z', status: 'completed',
-        payload: { orderNumber: 'ORD-S2', items: [], grossAmount: 2000, discountAmount: 0, netAmount: 2000 },
+        payload: { orderNumber: 'ORD-S2', paymentMethod: 'card', items: [{ productId: 'product-1', quantity: 1, unitPrice: 2000, amount: 2000 }], grossAmount: 2000, discountAmount: 0, netAmount: 2000 },
       },
     ];
     const ingestion = new IngestionService({
@@ -1041,11 +1079,11 @@ describeWithDatabase('manual reprocessing service', () => {
     `, [job.rows[0].id]);
     await pool.query(`
       insert into quarantined_records (
-        ingestion_run_id, source_system, data_type, source_record_id, payload, reason
+        ingestion_run_id, source_system, data_type, source_record_id, payload, reason, identity_key
       ) values
-        ($1, 'mock', 'sales', 'bad-sale', $2::jsonb, 'invalid payload'),
-        ($1, 'mock', 'sales', 'array-sale', $3::jsonb, 'invalid payload'),
-        ($1, 'mock', 'sales', 'string-sale', $4::jsonb, 'invalid payload')
+        ($1, 'mock', 'sales', 'bad-sale', $2::jsonb, 'invalid payload', 'id:bad-sale'),
+        ($1, 'mock', 'sales', 'array-sale', $3::jsonb, 'invalid payload', 'id:array-sale'),
+        ($1, 'mock', 'sales', 'string-sale', $4::jsonb, 'invalid payload', 'id:string-sale')
     `, [run.rows[0].id, JSON.stringify({
       customerEmail: 'person@example.com', pan: '4111111111111111', cvv: '123',
       bankAccount: '100-200-300', residentRegistrationNumber: '900101-1234567',

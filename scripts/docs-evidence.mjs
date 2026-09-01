@@ -163,6 +163,39 @@ export function validateCutoverSafety(markdown) {
   }
 }
 
+export function validateRecoveryDatabasePersistence(markdown) {
+  const restore = commandIndex(markdown, /scripts\/restore\.sh[^\n]*\$RESTORED_DATABASE/);
+  const persist = commandIndex(
+    markdown,
+    /sed[^\n]*POSTGRES_DB[^\n]*RESTORED_DATABASE[^\n]*\.env|(?:write|update|persist)[^\n]*POSTGRES_DB[^\n]*\.env/i,
+    restore,
+  );
+  const verify = commandIndex(markdown, /grep[^\n]*POSTGRES_DB[^\n]*RESTORED_DATABASE[^\n]*\.env/, persist);
+  const unsetOverride = commandIndex(markdown, /unset\s+POSTGRES_DB/, verify);
+  const start = commandIndex(markdown, /docker compose[^\n]*up[^\n]*(?:--wait|--build)/, restore);
+  if (restore < 0 || persist < restore || verify < persist || unsetOverride < verify || start < unsetOverride) {
+    throw new Error('recovery must persist POSTGRES_DB in .env, verify it, and clear shell overrides before Compose starts');
+  }
+}
+
+export function validateRolePasswordRotation(markdown) {
+  const appAlter = commandIndex(markdown, /ALTER ROLE\s+pos_scm\s+PASSWORD/i);
+  const appEnv = commandIndex(markdown, /(?:sed|update)[^\n]*APP_DB_PASSWORD[^\n]*\.env/i, appAlter);
+  const appRestart = commandIndex(markdown, /docker compose[^\n]*force-recreate[^\n]*app/, appAlter);
+  const appHealth = commandIndex(markdown, /curl[^\n]*localhost:3000\/health/, appRestart);
+  const readerAlter = commandIndex(markdown, /ALTER ROLE\s+grafanareader\s+PASSWORD/i, appHealth);
+  const readerEnv = commandIndex(markdown, /(?:sed|update)[^\n]*GRAFANA_READER_PASSWORD[^\n]*\.env/i, readerAlter);
+  const readerRestart = commandIndex(markdown, /docker compose[^\n]*force-recreate[^\n]*grafana/, readerAlter);
+  const readerHealth = commandIndex(markdown, /curl[^\n]*datasources\/uid\/pos-scm-postgres\/health/, readerRestart);
+  if (
+    appAlter < 0 || appEnv < appAlter || appRestart < appEnv || appHealth < appRestart
+    || readerAlter < appHealth || readerEnv < readerAlter || readerRestart < readerEnv
+    || readerHealth < readerRestart
+  ) {
+    throw new Error('role rotation order requires each database and .env change before its service restart and health check');
+  }
+}
+
 function commandIndex(markdown, pattern, fromIndex = 0) {
   if (fromIndex < 0) return -1;
   const match = pattern.exec(markdown.slice(fromIndex));

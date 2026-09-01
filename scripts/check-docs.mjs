@@ -1,7 +1,12 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-import { validateCutoverSafety, validateImplementationEvidence } from './docs-evidence.mjs';
+import {
+  validateCutoverSafety,
+  validateImplementationEvidence,
+  validateRecoveryDatabasePersistence,
+  validateRolePasswordRotation,
+} from './docs-evidence.mjs';
 
 const requiredDocuments = [
   'README.md',
@@ -23,11 +28,14 @@ checkTraceability();
 checkRequiredScope();
 checkDirectDependencyNotices();
 validateCutoverSafety(readFileSync('docs/data-integration.md', 'utf8'));
+validateRecoveryDatabasePersistence(readFileSync('docs/operations.md', 'utf8'));
+validateRolePasswordRotation(readFileSync('docs/operations.md', 'utf8'));
 
 console.log(`PASS: ${requiredDocuments.length} required delivery documents exist and local links resolve`);
 console.log('PASS: R-01..R-20 each map concrete implementation paths and exact verification commands');
 console.log('PASS: scope, handoff, DR, estimate, and direct-license topics are documented');
 console.log('PASS: vendor cutover gates Mock catalogue absence and approved master-data joins before approval, with rollback evidence before Mock restart');
+console.log('PASS: recovery database persistence and ordered application/reader role rotation are executable');
 
 function checkLocalLinks(file) {
   const markdown = readFileSync(file, 'utf8');

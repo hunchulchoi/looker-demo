@@ -34,7 +34,11 @@ describe('analytics views', () => {
           ('mock', 'sale-cancelled-original', 'store-seoul', 'product-coffee', '2026-09-01T03:00:00Z', 'completed',
            1, 30000, 3000, 27000, null, '{}', '2026-09-01T03:00:00Z'),
           ('mock', 'sale-cancellation', 'store-seoul', null, '2026-09-01T03:05:00Z', 'cancelled',
-           0, -27000, 0, -27000, 'sale-cancelled-original', '{}', '2026-09-01T03:05:00Z');
+           0, -27000, 0, -27000, 'sale-cancelled-original', '{}', '2026-09-01T03:05:00Z'),
+          ('mock', 'sale-deleted', 'store-seoul', 'product-coffee', '2026-09-01T04:00:00Z', 'deleted',
+           1, 99999, 9999, 90000, null, '{}', '2026-09-01T04:00:00Z'),
+          ('mock', 'sale-deleted-adjustment', 'store-seoul', null, '2026-09-01T04:05:00Z', 'adjusted',
+           0, -5000, 0, -5000, 'sale-deleted', '{}', '2026-09-01T04:05:00Z');
 
         insert into production (
           source_system, source_record_id, store_id, product_id, occurred_at, status,
@@ -55,7 +59,9 @@ describe('analytics views', () => {
           ('mock', 'discount-2', 'sale-2', 'store-seoul', null,
            '2026-09-01T14:59:59Z', 'applied', 'fixed', 4000, '2026-09-01T14:59:59Z'),
           ('mock', 'discount-cancelled', 'sale-cancelled-original', 'store-seoul', null,
-           '2026-09-01T03:00:00Z', 'applied', 'percentage', 3000, '2026-09-01T03:00:00Z');
+           '2026-09-01T03:00:00Z', 'applied', 'percentage', 3000, '2026-09-01T03:00:00Z'),
+          ('mock', 'discount-deleted', 'sale-deleted', 'store-seoul', null,
+           '2026-09-01T04:00:00Z', 'applied', 'percentage', 9999, '2026-09-01T04:00:00Z');
       `);
 
       const sales = await pool.query<{
@@ -263,16 +269,16 @@ describe('analytics views', () => {
       await runMigrations(pool);
       await pool.query(`
         insert into quarantined_records (
-          source_system, data_type, source_record_id, payload, reason
+          source_system, data_type, source_record_id, payload, reason, identity_key
         ) values
           ('mock', 'sales', 'quarantine-object',
            '{"cardNumber":"4111111111111111","cvv":"123","email":"secret@example.com","accessToken":"tok_secret_987","customerId":"customer-42"}',
-           'schema mismatch'),
-          ('mock', 'sales', 'quarantine-array', '["PAN-5555444433331111","CVV-999","private-token"]', 'array mismatch'),
-          ('mock', 'sales', 'quarantine-string', to_jsonb(repeat('secret-token-value', 1000)), 'string mismatch'),
-          ('mock', 'sales', 'quarantine-number', '424242'::jsonb, 'number mismatch'),
-          ('mock', 'sales', 'quarantine-boolean', 'true'::jsonb, 'boolean mismatch'),
-          ('mock', 'sales', 'quarantine-null', 'null'::jsonb, 'null mismatch');
+           'schema mismatch', 'id:quarantine-object'),
+          ('mock', 'sales', 'quarantine-array', '["PAN-5555444433331111","CVV-999","private-token"]', 'array mismatch', 'id:quarantine-array'),
+          ('mock', 'sales', 'quarantine-string', to_jsonb(repeat('secret-token-value', 1000)), 'string mismatch', 'id:quarantine-string'),
+          ('mock', 'sales', 'quarantine-number', '424242'::jsonb, 'number mismatch', 'id:quarantine-number'),
+          ('mock', 'sales', 'quarantine-boolean', 'true'::jsonb, 'boolean mismatch', 'id:quarantine-boolean'),
+          ('mock', 'sales', 'quarantine-null', 'null'::jsonb, 'null mismatch', 'id:quarantine-null');
       `);
 
       const result = await pool.query<{ source_record_id: string; payload_summary: string }>(`

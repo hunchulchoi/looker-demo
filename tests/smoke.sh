@@ -17,6 +17,7 @@ grafana_backup_dir="$(mktemp -d /tmp/pos-scm-smoke-grafana-backups.XXXXXX)"
 restore_database="pos_scm_restore_smoke_$$"
 login_headers=""
 grafana_backup_db=""
+admin_hash_env=""
 
 free_port() {
   node -e 'const server=require("node:net").createServer(); server.listen(0,"127.0.0.1",()=>{process.stdout.write(String(server.address().port)); server.close()})'
@@ -32,7 +33,10 @@ export GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-smoke-grafana-password}
 grafana_original_admin_password="$GRAFANA_ADMIN_PASSWORD"
 grafana_restored_admin_password="${GRAFANA_RESTORED_ADMIN_PASSWORD:-smoke-restored-grafana-password}"
 export ADMIN_PASSWORD="${ADMIN_PASSWORD:-smoke-admin-password}"
-export ADMIN_PASSWORD_HASH="${ADMIN_PASSWORD_HASH:-$(node -e 'const {scryptSync}=require("node:crypto"); const salt="smoke-salt"; process.stdout.write(`scrypt$${salt}$${scryptSync(process.env.ADMIN_PASSWORD, salt, 64).toString("base64url")}`)')}"
+admin_hash_assignment="$(ADMIN_PASSWORD="$ADMIN_PASSWORD" node scripts/admin-password-hash.mjs)"
+generated_admin_hash="${admin_hash_assignment#ADMIN_PASSWORD_HASH=\'}"
+generated_admin_hash="${generated_admin_hash%\'}"
+export ADMIN_PASSWORD_HASH="${ADMIN_PASSWORD_HASH:-$generated_admin_hash}"
 export ADMIN_SECURE_COOKIES=false
 export GENERATION_INTERVAL_MS="${GENERATION_INTERVAL_MS:-5000}"
 export MOCK_CLOCK_OFFSET_MS=0
@@ -98,6 +102,7 @@ capture_evidence_and_cleanup() {
   compose down --volumes --remove-orphans >/dev/null 2>&1 || true
   [[ -z "$login_headers" ]] || rm -f "$login_headers"
   [[ -z "$grafana_backup_db" ]] || rm -f "$grafana_backup_db"
+  [[ -z "$admin_hash_env" ]] || rm -f "$admin_hash_env"
   rm -rf -- "$grafana_backup_dir"
   if (( exit_code != 0 )); then
     printf 'Smoke evidence: %s\n' "$evidence_dir" >&2
@@ -110,6 +115,21 @@ for required in Dockerfile docker-compose.yml scripts/backup.sh scripts/restore.
   scripts/grafana-backup.sh scripts/grafana-restore.sh scripts/grafana-reset-admin.sh; do
   [[ -f "$required" ]] || fail "required deployment file is missing: ${required}"
 done
+
+admin_hash_env="$(mktemp)"
+printf '%s\n' "$admin_hash_assignment" >"$admin_hash_env"
+configured_admin_hash="$(
+  env -u ADMIN_PASSWORD_HASH docker compose -p "$project_name" --env-file "$admin_hash_env" \
+    config --format json | node -e '
+      let body = "";
+      process.stdin.on("data", chunk => body += chunk).on("end", () => {
+        process.stdout.write(JSON.parse(body).services.app.environment.ADMIN_PASSWORD_HASH || "");
+      });
+    '
+)"
+serialized_admin_hash="${generated_admin_hash//\$/\$\$}"
+[[ "$configured_admin_hash" == "$serialized_admin_hash" ]] || fail 'quoted ADMIN_PASSWORD_HASH was not safely escaped in canonical Compose config'
+pass 'Compose config safely escapes the generated quoted admin password hash'
 
 compose config --quiet
 compose up --detach --build --wait --wait-timeout 240
@@ -228,7 +248,20 @@ pass 'manual overlapping reprocessing succeeds without duplicate source keys'
 
 latest_before_restart="$(sql "select extract(epoch from max(source_updated_at))::bigint from sales")"
 sales_before_restart="$(sql 'select count(*) from sales')"
-compose stop app >/dev/null
+pid_one_command="$(compose exec -T app sh -c 'tr "\000" " " </proc/1/cmdline')"
+[[ "$pid_one_command" == *'node dist/server.js'* ]] || fail "app PID 1 is not the Node server: ${pid_one_command}"
+app_container_id="$(compose ps --all --quiet app)"
+[[ -n "$app_container_id" ]] || fail 'application container ID was not found before graceful stop'
+compose stop --timeout 30 app >/dev/null
+app_exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$app_container_id")"
+[[ "$app_exit_code" == '0' ]] || fail "SIGTERM shutdown exit code was ${app_exit_code}, expected 0"
+unfinished_after_stop="$(sql "
+  select
+    (select count(*) from ingestion_runs where status = 'RUNNING')
+    + (select count(*) from reprocessing_jobs where status in ('RUNNING', 'CANCEL_REQUESTED'))
+")"
+[[ "$unfinished_after_stop" == '0' ]] || fail "graceful shutdown left ${unfinished_after_stop} running database jobs"
+pass 'app runs as Node PID 1 and SIGTERM drains schedulers/workers with exit code 0'
 sleep 2
 export MOCK_CLOCK_OFFSET_MS=86400000
 compose up --detach --no-deps --force-recreate app >/dev/null

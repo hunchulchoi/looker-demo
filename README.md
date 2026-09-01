@@ -36,16 +36,18 @@ docker run --rm node:22-bookworm-slim node -e 'const {randomBytes}=require("node
 
 ### 2.2 운영 콘솔 비밀번호 해시 만들기
 
-아래 명령은 터미널 입력을 화면에 표시하지 않고 scrypt 해시만 출력합니다.
+아래 명령은 터미널 입력을 화면에 표시하지 않고, Compose `.env`가 `$`를 변수로 오해하지 않도록 **작은따옴표까지 포함한 전체 할당문**을 출력합니다.
 
 ```bash
 read -rsp "운영 콘솔 비밀번호: " ADMIN_PASSWORD && echo
 export ADMIN_PASSWORD
-docker run --rm -e ADMIN_PASSWORD node:22-bookworm-slim node -e 'const {randomBytes,scryptSync}=require("node:crypto");const salt=randomBytes(16).toString("base64url");process.stdout.write(`scrypt$${salt}$${scryptSync(process.env.ADMIN_PASSWORD,salt,64).toString("base64url")}\n`)'
+docker run --rm -e ADMIN_PASSWORD \
+  -v "$PWD/scripts/admin-password-hash.mjs:/tmp/admin-password-hash.mjs:ro" \
+  node:22-bookworm-slim node /tmp/admin-password-hash.mjs
 unset ADMIN_PASSWORD
 ```
 
-출력 전체를 `.env`의 `ADMIN_PASSWORD_HASH=` 뒤에 붙여 넣으세요. 초기 로그인에는 해시가 아닌 방금 입력한 원본 비밀번호를 사용합니다.
+출력 예시는 `ADMIN_PASSWORD_HASH='scrypt$...$...'`입니다. `.env`의 기존 `ADMIN_PASSWORD_HASH` 줄을 **출력된 한 줄 전체로 교체**하세요. 따옴표를 제거하거나 `ADMIN_PASSWORD_HASH=` 뒤에 다시 붙이지 않습니다. `docker compose config --quiet`로 구성을 확인한 뒤, 초기 로그인에는 해시가 아닌 방금 입력한 원본 비밀번호를 사용합니다.
 
 ### 2.3 기동
 

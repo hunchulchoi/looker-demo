@@ -51,6 +51,7 @@ const sourceRecord = z.object({
 });
 const salePayload = z.object({
   orderNumber: nonBlankString,
+  paymentMethod: z.enum(['card', 'cash', 'mobile', 'voucher']),
   items: z.array(z.object({
     productId: nonBlankString, quantity: z.number().int(), unitPrice: z.number().int(), amount: z.number().int(),
   })),
@@ -59,9 +60,23 @@ const salePayload = z.object({
   netAmount: z.number().int(),
   originalSaleId: nonBlankString.optional(),
   adjustmentKind: z.enum(['cancellation', 'partial_refund', 'negative_adjustment']).optional(),
+}).superRefine((payload, context) => {
+  const isAdjustment = payload.originalSaleId !== undefined || payload.adjustmentKind !== undefined;
+  if (payload.items.length > 1 || (!isAdjustment && payload.items.length !== 1)) {
+    context.addIssue({
+      code: 'custom',
+      path: ['items'],
+      message: 'Each source sale record must contain exactly one item; adjustments may contain no item',
+    });
+  }
 });
 const productionPayload = z.object({
-  productId: nonBlankString, plannedQuantity: z.number().int(), actualQuantity: z.number().int(), wasteQuantity: z.number().int(),
+  productId: nonBlankString,
+  plannedQuantity: z.number().int(),
+  actualQuantity: z.number().int(),
+  wasteQuantity: z.number().int(),
+  wasteReason: nonBlankString,
+  unitCost: z.number().int().positive(),
 });
 const discountPayload = z.object({
   saleId: nonBlankString, type: z.enum(['fixed', 'percentage', 'promotion']), amount: z.number().int(),
@@ -92,7 +107,7 @@ export class IngestionService {
         const fetched = await retry(() => this.options.adapter.fetchPage(request.type, query), this.options.retry);
         const committed = await this.options.repository.withPageTransaction(async (page) => {
           await request.beforePageCommit?.(page);
-          return this.persistPage(page, runId, request.type, fetched.value.items, fetched.value.nextCursor);
+          return this.persistPage(page, runId, request.type, fetched.value.items, request.mode === 'automatic');
         });
         add(result, committed.result);
         await request.onPageCommitted?.({ ...result }, {
@@ -134,6 +149,15 @@ export class IngestionService {
       status,
       interrupted ? 'Ingestion interrupted before the requested range completed' : errorMessage,
     );
+    if (!interrupted && result.failed === 0) {
+      await this.options.repository.resolveFailures(
+        this.options.sourceSystem,
+        request.type,
+        from,
+        request.to,
+        request.storeId,
+      );
+    }
     return result;
   }
 
@@ -141,7 +165,8 @@ export class IngestionService {
     if (request.mode === 'manual') return request.from;
     const checkpoint = await this.options.repository.getCheckpoint(this.options.sourceSystem, request.type);
     if (!checkpoint.lastSuccessAt) return request.from;
-    return new Date(new Date(checkpoint.lastSuccessAt).getTime() - this.options.overlapMinutes * 60_000).toISOString();
+    const checkpointOverlap = new Date(checkpoint.lastSuccessAt).getTime() - this.options.overlapMinutes * 60_000;
+    return new Date(Math.min(new Date(request.from).getTime(), checkpointOverlap)).toISOString();
   }
 
   private async persistPage(
@@ -149,7 +174,7 @@ export class IngestionService {
     runId: number,
     type: SourceDataType,
     records: SourceRecord<unknown>[],
-    nextCursor: string | null,
+    advancesAutomaticCheckpoint: boolean,
   ): Promise<{ result: IngestionResult; checkpointAt?: string }> {
     const result: IngestionResult = { received: records.length, inserted: 0, updated: 0, unchanged: 0, quarantined: 0, failed: 0 };
     let checkpointAt: string | undefined;
@@ -168,22 +193,21 @@ export class IngestionService {
           metadata.error.issues[0]?.message ?? 'Invalid source record',
         );
         result.quarantined += 1;
-        checkpointAt = latestTimestamp(checkpointAt, sourceTimestamp(record));
         continue;
       }
       const parsed = parsePayload(type, metadata.data);
       if (!parsed.success) {
         await page.quarantine(runId, this.options.sourceSystem, type, record, parsed.reason);
         result.quarantined += 1;
-        checkpointAt = latestTimestamp(checkpointAt, metadata.data.updatedAt);
         continue;
       }
       const persisted = await page.saveBusiness(type, this.options.sourceSystem, parsed.record);
+      await page.resolveQuarantine(this.options.sourceSystem, type, parsed.record.id);
       result[persisted] += 1;
       checkpointAt = latestTimestamp(checkpointAt, parsed.record.updatedAt);
     }
-    if (checkpointAt) {
-      await page.updateCheckpoint(this.options.sourceSystem, type, checkpointAt, nextCursor);
+    if (advancesAutomaticCheckpoint && checkpointAt) {
+      await page.updateCheckpoint(this.options.sourceSystem, type, checkpointAt);
     }
     return { result, checkpointAt };
   }
@@ -196,13 +220,6 @@ function parsePayload(type: SourceDataType, metadata: z.infer<typeof sourceRecor
   const payload = payloadSchema.safeParse(metadata.payload);
   if (!payload.success) return { success: false, reason: payload.error.issues[0]?.message ?? 'Invalid payload' };
   return { success: true, record: { ...metadata, payload: payload.data } as PersistedRecord };
-}
-
-function sourceTimestamp(record: unknown): string | undefined {
-  return typeof record === 'object' && record !== null && 'updatedAt' in record &&
-    isIsoDateTimeWithOffset(record.updatedAt)
-    ? new Date(record.updatedAt).toISOString()
-    : undefined;
 }
 
 function rawRecordIdentity(record: unknown): RawRecordIdentity | undefined {

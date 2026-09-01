@@ -12,7 +12,6 @@ type Queryable = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>;
 
 export interface Checkpoint {
   lastSuccessAt: string | null;
-  cursor: string | null;
 }
 
 export interface RawRecordIdentity {
@@ -130,9 +129,31 @@ export class PageRepository {
     const sourceRecordId = asSourceRecordId(record);
     await this.db.query(
       `insert into quarantined_records (
-        ingestion_run_id, source_system, data_type, source_record_id, payload, reason
-      ) values ($1, $2, $3, $4, $5::jsonb, $6)`,
+        ingestion_run_id, source_system, data_type, source_record_id, payload, reason, identity_key
+      ) values (
+        $1, $2, $3, $4, $5::jsonb, $6,
+        case when $4::text is not null and btrim($4::text) <> ''
+          then 'id:' || $4::text
+          else 'payload:' || md5(($5::jsonb)::text)
+        end
+      )
+      on conflict (source_system, data_type, identity_key) where resolved_at is null
+      do update set
+        ingestion_run_id = excluded.ingestion_run_id,
+        source_record_id = excluded.source_record_id,
+        payload = excluded.payload,
+        reason = excluded.reason,
+        created_at = now()`,
       [runId, sourceSystem, type, sourceRecordId, JSON.stringify(record), reason],
+    );
+  }
+
+  async resolveQuarantine(sourceSystem: string, type: SourceDataType, sourceRecordId: string): Promise<void> {
+    await this.db.query(
+      `update quarantined_records set resolved_at = now()
+       where source_system = $1 and data_type = $2 and source_record_id = $3
+         and resolved_at is null`,
+      [sourceSystem, type, sourceRecordId],
     );
   }
 
@@ -140,18 +161,14 @@ export class PageRepository {
     sourceSystem: string,
     type: SourceDataType,
     lastSuccessAt: string,
-    cursor: string | null,
   ): Promise<void> {
     await this.db.query(
-      `insert into sync_checkpoints (source_system, data_type, last_success_at, cursor)
-       values ($1, $2, $3, $4)
+      `insert into sync_checkpoints (source_system, data_type, last_success_at)
+       values ($1, $2, $3)
        on conflict (source_system, data_type) do update set
          last_success_at = greatest(sync_checkpoints.last_success_at, excluded.last_success_at),
-         cursor = case when sync_checkpoints.last_success_at is null
-             or excluded.last_success_at >= sync_checkpoints.last_success_at then excluded.cursor
-             else sync_checkpoints.cursor end,
          updated_at = now()`,
-      [sourceSystem, type, lastSuccessAt, cursor],
+      [sourceSystem, type, lastSuccessAt],
     );
   }
 
@@ -171,7 +188,19 @@ export class PageRepository {
         source_created_at = excluded.source_created_at, source_updated_at = excluded.source_updated_at,
         updated_at = now()
       where sales.source_updated_at < excluded.source_updated_at
-        or (sales.source_updated_at = excluded.source_updated_at and sales.payload is distinct from excluded.payload)
+        or (sales.source_updated_at = excluded.source_updated_at and (
+          sales.store_id is distinct from excluded.store_id
+          or sales.product_id is distinct from excluded.product_id
+          or sales.occurred_at is distinct from excluded.occurred_at
+          or sales.status is distinct from excluded.status
+          or sales.quantity is distinct from excluded.quantity
+          or sales.gross_amount is distinct from excluded.gross_amount
+          or sales.discount_amount is distinct from excluded.discount_amount
+          or sales.net_amount is distinct from excluded.net_amount
+          or sales.original_sale_source_record_id is distinct from excluded.original_sale_source_record_id
+          or sales.payload is distinct from excluded.payload
+          or sales.source_created_at is distinct from excluded.source_created_at
+        ))
       returning (xmax = 0) as inserted`,
       [
         sourceSystem, record.id, record.storeId, item?.productId ?? null, record.createdAt, record.status,
@@ -196,7 +225,17 @@ export class PageRepository {
         payload = excluded.payload, source_created_at = excluded.source_created_at,
         source_updated_at = excluded.source_updated_at, updated_at = now()
       where production.source_updated_at < excluded.source_updated_at
-        or (production.source_updated_at = excluded.source_updated_at and production.payload is distinct from excluded.payload)
+        or (production.source_updated_at = excluded.source_updated_at and (
+          production.store_id is distinct from excluded.store_id
+          or production.product_id is distinct from excluded.product_id
+          or production.occurred_at is distinct from excluded.occurred_at
+          or production.status is distinct from excluded.status
+          or production.planned_quantity is distinct from excluded.planned_quantity
+          or production.produced_quantity is distinct from excluded.produced_quantity
+          or production.waste_quantity is distinct from excluded.waste_quantity
+          or production.payload is distinct from excluded.payload
+          or production.source_created_at is distinct from excluded.source_created_at
+        ))
       returning (xmax = 0) as inserted`,
       [
         sourceSystem, record.id, record.storeId, record.payload.productId, record.createdAt, record.status,
@@ -220,7 +259,16 @@ export class PageRepository {
         source_created_at = excluded.source_created_at, source_updated_at = excluded.source_updated_at,
         updated_at = now()
       where discounts.source_updated_at < excluded.source_updated_at
-        or (discounts.source_updated_at = excluded.source_updated_at and discounts.payload is distinct from excluded.payload)
+        or (discounts.source_updated_at = excluded.source_updated_at and (
+          discounts.sale_source_record_id is distinct from excluded.sale_source_record_id
+          or discounts.store_id is distinct from excluded.store_id
+          or discounts.occurred_at is distinct from excluded.occurred_at
+          or discounts.status is distinct from excluded.status
+          or discounts.discount_type is distinct from excluded.discount_type
+          or discounts.discount_amount is distinct from excluded.discount_amount
+          or discounts.payload is distinct from excluded.payload
+          or discounts.source_created_at is distinct from excluded.source_created_at
+        ))
       returning (xmax = 0) as inserted`,
       [
         sourceSystem, record.id, record.payload.saleId, record.storeId, record.createdAt, record.status,
@@ -235,16 +283,16 @@ export class IngestionRepository {
   constructor(private readonly pool: Pool) {}
 
   async getCheckpoint(sourceSystem: string, type: SourceDataType): Promise<Checkpoint> {
-    const result = await this.pool.query<{ last_success_at: Date | null; cursor: string | null }>(
-      'select last_success_at, cursor from sync_checkpoints where source_system = $1 and data_type = $2',
+    const result = await this.pool.query<{ last_success_at: Date | null }>(
+      'select last_success_at from sync_checkpoints where source_system = $1 and data_type = $2',
       [sourceSystem, type],
     );
     const row = result.rows[0];
-    return { lastSuccessAt: row?.last_success_at?.toISOString() ?? null, cursor: row?.cursor ?? null };
+    return { lastSuccessAt: row?.last_success_at?.toISOString() ?? null };
   }
 
-  async updateCheckpoint(sourceSystem: string, type: SourceDataType, lastSuccessAt: string, cursor: string | null): Promise<void> {
-    await new PageRepository(this.pool).updateCheckpoint(sourceSystem, type, lastSuccessAt, cursor);
+  async updateCheckpoint(sourceSystem: string, type: SourceDataType, lastSuccessAt: string): Promise<void> {
+    await new PageRepository(this.pool).updateCheckpoint(sourceSystem, type, lastSuccessAt);
   }
 
   async createRun(input: IngestionRunInput): Promise<number> {
@@ -279,17 +327,34 @@ export class IngestionRepository {
     runId: number,
     sourceSystem: string,
     type: SourceDataType,
-    query: { from: string; to: string; cursor?: string },
+    query: { from: string; to: string; storeId?: string; cursor?: string },
     attemptCount: number,
     failure: PersistedFailureSummary,
   ): Promise<void> {
     await this.pool.query(
       `insert into ingestion_failures (
         ingestion_run_id, source_system, data_type, requested_from, requested_to, cursor,
-        attempt_count, status_code, error_class, error_message
-      ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        attempt_count, status_code, error_class, error_message, store_id
+      ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [runId, sourceSystem, type, query.from, query.to, query.cursor ?? null, attemptCount,
-        failure.statusCode ?? null, failure.errorClass, failure.message],
+        failure.statusCode ?? null, failure.errorClass, failure.message,
+        query.storeId ?? null],
+    );
+  }
+
+  async resolveFailures(
+    sourceSystem: string,
+    type: SourceDataType,
+    from: string,
+    to: string,
+    storeId?: string,
+  ): Promise<void> {
+    await this.pool.query(
+      `update ingestion_failures set resolved_at = now()
+       where source_system = $1 and data_type = $2 and resolved_at is null
+         and requested_from >= $3 and requested_to <= $4
+         and ($5::text is null or store_id = $5)`,
+      [sourceSystem, type, from, to, storeId ?? null],
     );
   }
 

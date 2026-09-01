@@ -25,12 +25,12 @@ type Dashboard = {
 
 const expectedTitles: Record<string, string[]> = {
   'overview.json': [
-    '당일 누적 순매출액', '전사 생산 달성률', '평균 할인율', '총 주문 거래수',
+    '선택 기간 누적 순매출액', '전사 생산 달성률', '평균 할인율', '총 주문 거래수',
     '전사 매출·생산·할인 통합 추이', '지점별 종합 성과 비교 요약',
   ],
   'sales.json': [
     '총매출액', '순매출액', '총 결제 거래수', '평균 객단가 (ATV)', '전일 대비 증감율', '전주 대비 증감율',
-    '시간대별 매출 및 결제 건수 추이', '매출 상위 TOP 10 상품', '결제 수단별 매출 비중',
+    '일별 매출 및 결제 건수 추이', '매출 상위 TOP 10 상품', '결제 수단별 매출 비중',
   ],
   'production.json': [
     '총 생산 계획량', '총 정상 생산량', '종합 생산 달성률', '종합 폐기/불량률',
@@ -88,6 +88,14 @@ describe('Grafana provisioning', () => {
     expect(migration).toMatch(/REVOKE\s+ALL\s+ON\s+v_quarantined_records_open\s+FROM\s+grafanareader/i);
     expect(migration).toMatch(/GRANT\s+SELECT\s+ON\s+v_quarantined_records_dashboard\s+TO\s+grafanareader/i);
   });
+
+  it('never grants protected base tables in fresh migration 007 and revokes them on upgrade', async () => {
+    const fresh = await readFile(join(process.cwd(), 'db/migrations/007_analytics_views.sql'), 'utf8');
+    const upgrade = await readFile(join(process.cwd(), 'db/migrations/011_final_analytics_security.sql'), 'utf8');
+
+    expect(fresh).not.toMatch(/GRANT\s+SELECT\s+ON\s+stores|GRANT\s+SELECT[\s\S]+ingestion_failures/i);
+    expect(upgrade).toMatch(/REVOKE\s+ALL\s+ON\s+stores,\s*products,[\s\S]+FROM\s+grafanareader/i);
+  });
 });
 
 describe('Grafana dashboards', () => {
@@ -139,6 +147,36 @@ describe('Grafana dashboards', () => {
         }
       }
     }
+  });
+
+  it('uses escaped SQL variables for both all-value sentinels and selected values', async () => {
+    for (const { dashboard } of await loadDashboards()) {
+      for (const panel of flattenPanels(dashboard.panels)) {
+        for (const target of panel.targets ?? []) {
+          const sql = target.rawSql ?? '';
+          expect(sql).not.toMatch(/\$\{(?:store|category):raw\}/);
+          for (const variable of ['store', 'category']) {
+            if (!sql.includes(`\${${variable}:sqlstring}`)) continue;
+            expect(sql).toContain(`'__all' IN (\${${variable}:sqlstring})`);
+            expect(sql).toContain(`IN (\${${variable}:sqlstring})`);
+          }
+        }
+      }
+    }
+  });
+
+  it('labels daily sales honestly and uses mapped payment and waste dimensions', async () => {
+    const dashboards = await loadDashboards();
+    const sales = dashboards.find(({ file }) => file === 'sales.json')!.dashboard;
+    const production = dashboards.find(({ file }) => file === 'production.json')!.dashboard;
+    const dailySales = flattenPanels(sales.panels).find(({ title }) => title === '일별 매출 및 결제 건수 추이');
+    const payments = flattenPanels(sales.panels).find(({ title }) => title === '결제 수단별 매출 비중');
+    const waste = flattenPanels(production.panels).find(({ title }) => title === '품목별 폐기 원인 및 추정 손실액');
+
+    expect(dailySales?.targets?.[0]?.rawSql).toMatch(/GROUP BY\s+date/i);
+    expect(payments?.targets?.[0]?.rawSql).toContain('payment_method');
+    expect(waste?.targets?.[0]?.rawSql).toContain('waste_reason');
+    expect(waste?.targets?.[0]?.rawSql).toContain('estimated_loss_amount');
   });
 
   it('shows only the sanitized quarantine payload summary', async () => {

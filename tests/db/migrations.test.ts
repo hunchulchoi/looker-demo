@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
 import { describe, expect, it } from 'vitest';
 import { Pool } from 'pg';
 
@@ -20,6 +24,15 @@ describe('database migrations', () => {
     try {
       await runMigrations(pool);
       await runMigrations(pool);
+
+      const ledger = await pool.query<{ filename: string }>(`
+        select filename from schema_migrations order by filename
+      `);
+      expect(ledger.rows.map((row) => row.filename)).toEqual(
+        (await readdir(join(process.cwd(), 'db/migrations')))
+          .filter((file) => file.endsWith('.sql'))
+          .sort(),
+      );
 
       const tables = await pool.query<{ name: string | null }>(`
         select to_regclass('public.' || table_name) as name
@@ -86,7 +99,89 @@ describe('database migrations', () => {
           'created_at',
         ]),
       );
+      const checkpointColumns = await pool.query<{ column_name: string }>(`
+        select column_name from information_schema.columns
+        where table_schema = current_schema() and table_name = 'sync_checkpoints'
+        order by column_name
+      `);
+      expect(checkpointColumns.rows.map((row) => row.column_name)).not.toContain('cursor');
+
+      const readerPrivileges = await pool.query<{ base_select: boolean; view_select: boolean }>(`
+        select
+          has_table_privilege('grafanareader', 'sales', 'SELECT') as base_select,
+          has_table_privilege('grafanareader', 'v_overview_daily', 'SELECT') as view_select
+      `);
+      expect(readerPrivileges.rows).toEqual([{ base_select: false, view_select: true }]);
     } finally {
+      await pool.end();
+    }
+  });
+
+  itWithDatabase('serializes concurrent runners and applies every migration exactly once', async () => {
+    const { runMigrations } = await import('../../src/db/migrate.js');
+    const directory = await mkdtemp(join(tmpdir(), 'pos-scm-migrations-'));
+    const schema = 'migration_runner_serialization';
+    const pool = new Pool({ connectionString: databaseUrl!, options: `-c search_path=${schema}` });
+
+    try {
+      await writeFile(join(directory, '001_once.sql'), `
+        create table migration_once (id bigint generated always as identity primary key);
+        insert into migration_once default values;
+      `);
+      await pool.query(`drop schema if exists ${schema} cascade`);
+      await pool.query(`create schema ${schema}`);
+
+      await Promise.all([
+        runMigrations(pool, { directory }),
+        runMigrations(pool, { directory }),
+      ]);
+
+      await expect(pool.query('select count(*)::int as count from migration_once')).resolves.toMatchObject({
+        rows: [{ count: 1 }],
+      });
+      await expect(pool.query('select filename from schema_migrations')).resolves.toMatchObject({
+        rows: [{ filename: '001_once.sql' }],
+      });
+    } finally {
+      await pool.query(`drop schema if exists ${schema} cascade`);
+      await pool.end();
+      await rm(directory, { recursive: true });
+    }
+  });
+
+  itWithDatabase('baselines a legacy 009 installation without rerunning old view migrations', async () => {
+    const { runMigrations } = await import('../../src/db/migrate.js');
+    const schema = 'migration_legacy_ledger';
+    const pool = new Pool({ connectionString: databaseUrl!, options: `-c search_path=${schema}` });
+    const directory = join(process.cwd(), 'db/migrations');
+
+    try {
+      await pool.query(`drop schema if exists ${schema} cascade`);
+      await pool.query(`create schema ${schema}`);
+      const legacyFiles = (await readdir(directory))
+        .filter((file) => /^00[1-9]_.*\.sql$/.test(file))
+        .sort();
+      for (const filename of legacyFiles) {
+        await pool.query(await readFile(join(directory, filename), 'utf8'));
+      }
+      await pool.query(`
+        create or replace view v_dashboard_categories as select 'legacy-marker'::text as category
+      `);
+
+      await runMigrations(pool);
+
+      await expect(pool.query('select category from v_dashboard_categories')).resolves.toMatchObject({
+        rows: [{ category: 'legacy-marker' }],
+      });
+      await expect(pool.query(`
+        select count(*)::int as count from schema_migrations where filename = any($1::text[])
+      `, [legacyFiles])).resolves.toMatchObject({ rows: [{ count: legacyFiles.length }] });
+      await expect(pool.query(`
+        select count(*)::int as count from information_schema.columns
+        where table_schema = current_schema() and table_name = 'sync_checkpoints' and column_name = 'cursor'
+      `)).resolves.toMatchObject({ rows: [{ count: 0 }] });
+    } finally {
+      await pool.query(`drop schema if exists ${schema} cascade`);
       await pool.end();
     }
   });

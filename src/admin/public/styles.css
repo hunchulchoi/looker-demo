@@ -16,7 +16,7 @@
   --warning: #fbbf24;
   --danger: #f87171;
   --radius: 8px;
-  font-family: Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", sans-serif;
   background: var(--bg);
   color: var(--text);
 }
@@ -67,7 +67,6 @@ input[aria-invalid="true"], select[aria-invalid="true"] { border-color: #ef4444;
 .identity .eyebrow { margin: 0 0 3px; }
 .identity h1 { margin: 0; font-size: 16px; letter-spacing: -.02em; }
 .health-indicator { display: inline-flex; align-items: center; gap: 8px; color: var(--secondary); font-size: 13px; }
-.health-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 4px rgb(251 191 36 / 12%); }
 .session-user { color: var(--muted); font-size: 13px; }
 .session-user strong { color: var(--text); }
 

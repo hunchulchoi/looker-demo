@@ -582,11 +582,22 @@ export class ReprocessingService {
     try {
       await client.query('begin');
       const result = await client.query<JobRow>(`
-        select * from reprocessing_jobs
-        where status = 'PENDING'
-        order by created_at, id
-        for update skip locked limit 1
-      `);
+        select pending.* from reprocessing_jobs as pending
+        where pending.status = 'PENDING'
+          and not exists (
+            select 1 from reprocessing_jobs as executing
+            where executing.id <> pending.id
+              and executing.source_system = pending.source_system
+              and executing.data_type = pending.data_type
+              and executing.status = any($1::text[])
+              and (pending.store_id is null or executing.store_id is null
+                or executing.store_id = pending.store_id)
+              and executing.requested_from <= pending.requested_to
+              and executing.requested_to >= pending.requested_from
+          )
+        order by pending.created_at, pending.id
+        for update of pending skip locked limit 1
+      `, [EXECUTING_STATUSES]);
       if (!result.rows[0]) {
         await client.query('commit');
         return undefined;

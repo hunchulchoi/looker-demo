@@ -260,8 +260,6 @@ BEGIN
     EXECUTE format('GRANT USAGE ON SCHEMA %I TO grafanareader', current_schema());
     GRANT SELECT ON v_sales_daily, v_production_daily, v_discounts_daily,
       v_overview_daily, v_ingestion_health TO grafanareader;
-    GRANT SELECT ON stores, products, ingestion_runs, ingestion_failures,
-      quarantined_records, reconciliation_results, reprocessing_jobs TO grafanareader;
   END IF;
 END;
 $$;

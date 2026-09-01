@@ -43,7 +43,7 @@
 }
 ```
 
-`query` 필드는 `from`, `to`, 선택 `storeId`, `cursor`, `limit`이다. 어댑터가 공급사 필드명, 인증, paging, 단위를 이 표준으로 변환하고, 수집 서비스는 공급사를 몰라야 한다.
+`query` 필드는 `from`, `to`, 선택 `storeId`, `cursor`, `limit`이다. `cursor`는 **현재 한 번의 실행에서 다음 페이지를 순회하는 동안에만 메모리에 유지**하며 `sync_checkpoints`에 저장하지 않는다. 프로세스 재시작이나 실패 복구는 영속 cursor가 아니라 마지막 성공 `updatedAt` 시각과 10분 중첩 범위로 다시 조회한다. 어댑터가 공급사 필드명, 인증, paging, 단위를 이 표준으로 변환하고, 수집 서비스는 공급사를 몰라야 한다.
 
 ## 4. 필드 매핑 표
 
@@ -63,7 +63,8 @@
 | 표준 필드 | 타입/의미 | 예시 공급사 필드 | 정규화 대상 |
 | --- | --- | --- | --- |
 | `orderNumber` | 공백 제외 1자 이상 | `receipt_no` | payload |
-| `items[].productId` | 상품 키 | `lines[].sku` | 현 구현은 첫 항목을 `sales.product_id`로 사용; 다중 항목 실연동 시 sale_items 분리 검토 |
+| `paymentMethod` | `card`/`cash`/`mobile`/`voucher` | 결제 수단 코드 | payload 및 결제 수단 분석 |
+| `items[].productId` | 상품 키 | `lines[].sku` | 일반 매출 record는 정확히 한 항목만 허용하고 그 항목을 `sales.product_id`로 사용 |
 | `items[].quantity` | 정수 수량 | `lines[].qty` | `quantity` 합계 |
 | `items[].unitPrice` | 정수 KRW | `unit_price` | payload |
 | `items[].amount` | 정수 KRW | `line_amount` | payload |
@@ -82,7 +83,8 @@
 | `actualQuantity` | 실적 정수 수량 | `actual_qty` | `produced_quantity` |
 | `wasteQuantity` | 폐기 정수 수량 | `waste_qty` | `waste_quantity` |
 | 확장 `defectiveQuantity` | 불량 수량 | `defect_qty` | 현 표준 payload 스키마 확장 후 `defective_quantity` |
-| 확장 `unitCost`, `wasteReason` | 원가, 폐기 사유 | 공급사 필드 | 분석 뷰가 payload에서 선택 사용 |
+| `unitCost` | 양의 정수 KRW 단가 | 공급사 원가 필드 | payload 및 추정 손실액 |
+| `wasteReason` | 공백 제외 폐기 사유 | 공급사 폐기 코드 | payload 및 폐기 사유 분석 |
 
 ### 4.4 할인 `payload`
 
@@ -95,12 +97,14 @@
 
 매핑은 예시이며 공급사 스키마를 확인해 발주자가 승인한 표로 버전 관리한다. 필드를 임의로 추정해 생산에 반영하지 않는다.
 
-시각 문자열의 허용 형식은 `YYYY-MM-DDTHH:mm:ss(.fraction)?Z` 또는 `YYYY-MM-DDTHH:mm:ss(.fraction)?±HH:mm`이다. 예를 들어 `2026-09-01T09:00:00Z`와 `2026-09-01T18:00:00+09:00`은 허용하고, timezone이 모호한 `2026-09-01T09:00:00`과 날짜만 있는 `2026-09-01`은 거부한다. 런타임 검증기는 이 계약과 동일하게 `id`, `orderNumber`, `createdAt`, `updatedAt`을 필수 검증하며 위반 레코드는 업무 테이블에 넣지 않고 격리한다.
+시각 문자열의 허용 형식은 `YYYY-MM-DDTHH:mm:ss(.fraction)?Z` 또는 `YYYY-MM-DDTHH:mm:ss(.fraction)?±HH:mm`이다. 예를 들어 `2026-09-01T09:00:00Z`와 `2026-09-01T18:00:00+09:00`은 허용하고, timezone이 모호한 `2026-09-01T09:00:00`과 날짜만 있는 `2026-09-01`은 거부한다. 런타임 검증기는 이 계약과 동일하게 `id`, `orderNumber`, `paymentMethod`, `createdAt`, `updatedAt`, 생산의 `unitCost`/`wasteReason`을 필수 검증하며 위반 레코드는 업무 테이블에 넣지 않고 격리한다.
+
+각 일반 매출 source record는 정확히 한 상품 항목을 가져야 하며 취소·환불 조정 record만 0개를 허용한다. 여러 상품을 담은 공급사 주문을 그대로 넘기면 첫 상품에 조용히 귀속하지 않고 record 전체를 격리한다. 실 API 어댑터 acceptance는 다중 상품 주문을 안정적인 line별 source ID로 **한 항목 record 여러 개로 확장**하는 fixture를 포함해야 한다. 이 경우 현재 `transaction_count`는 주문 수가 아니라 수용된 line record 수가 되므로, 실제 전환 전 주문 단위 모델/뷰를 추가하거나 대시보드 명칭·KPI 승인서를 line 기준으로 바꾸지 않으면 cutover를 승인하지 않는다.
 
 ## 5. 수집·복구 흐름
 
 1. 증분 조회는 마지막 성공 `updatedAt`보다 기본 10분 앞에서 시작한다.
-2. 어댑터가 cursor를 따라 페이지를 받고, 공통/`payload` Zod 검증을 한다.
+2. 어댑터가 실행 중 메모리 cursor를 따라 페이지를 받고, 공통/`payload` Zod 검증을 한다. 재시작 시 cursor를 복원한다고 주장하지 않고 시간 체크포인트 중첩으로 첫 페이지부터 안전하게 반복한다.
 3. 페이지 트랜잭션에서 원본·해시 저장, 정규화 UPSERT, 불량 레코드 격리, 체크포인트 갱신을 한다.
 4. DB 커밋이 실패하면 체크포인트도 롤백되어 다음 실행에서 같은 페이지를 안전하게 반복한다.
 5. 429/5xx/네트워크·타임아웃은 5/15/45초 기반 jitter 재시도, 400/401/403/스키마 문제는 운영 오류로 기록한다. 공급사 `error.message` 원문은 저장하거나 로그하지 않고, 앱이 분류한 고정 요약(`Source request failed (HTTP 503)` 등)과 안전한 허용 목록 code만 `ingestion_runs`, `ingestion_failures`, Grafana view, 구조화 로그에 남긴다.
@@ -124,7 +128,7 @@
    cp src/adapters/mock-http-source.ts src/adapters/vendor-source.ts
    ```
 
-2. 승인된 매핑 fixture와 민감값을 제거한 샌드박스 응답을 `tests/fixtures/vendor/`에 만들고, `tests/ingestion/vendor-source.test.ts`를 먼저 추가한다. `src/adapters/vendor-source.ts`가 `SourceAdapter`를 구현하도록 인증·URL·cursor·rate limit·필드 변환을 이 파일에 격리한다. 각 자료형의 paging, 경계 시각, 취소/수정, 429, 타임아웃, schema drift, 잘못된 레코드를 검증한다.
+2. 승인된 매핑 fixture와 민감값을 제거한 샌드박스 응답을 `tests/fixtures/vendor/`에 만들고, `tests/ingestion/vendor-source.test.ts`를 먼저 추가한다. `src/adapters/vendor-source.ts`가 `SourceAdapter`를 구현하도록 인증·URL·cursor·rate limit·필드 변환을 이 파일에 격리한다. 각 자료형의 paging, 경계 시각, 취소/수정, 429, 타임아웃, schema drift, 잘못된 레코드를 검증한다. 매출 fixture에는 다중 상품 vendor 주문이 안정적인 line별 ID와 정확히 한 `items[]` 항목을 가진 여러 source record로 확장되는 사례를 반드시 포함하고, 첫 항목만 선택하는 구현은 acceptance에서 거부한다.
 
    동일 release에 `src/adapters/vendor-master-data.ts`와 `tests/ingestion/vendor-master-data.test.ts`를 추가한다. **vendor master-data adapter는 승인된 stores와 products 매핑을 적재**해야 한다. 공급사의 지점/상품 endpoint 또는 승인된 기준 파일에서 안정 ID, 표시명, timezone, category, active 상태를 `stores`/`products`로 매핑하고 매핑 버전·승인자를 남긴다. 중복/공백 ID, 알 수 없는 category, 비활성 처리, 재실행 UPSERT를 fixture로 검증한다. 승인된 master data 적재는 매출·생산·할인 초기 수집보다 먼저 완료되어야 한다.
 

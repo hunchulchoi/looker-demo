@@ -1,12 +1,12 @@
 # POS·SCM Grafana MVP - 운영 콘솔(Task 5) 및 Grafana 대시보드(Task 6) UX/UI 설계 명세서
 
-**문서 버전:** 1.0.0  
-**작성 기준일:** 2026-09-01  
-**문서 분류:** SDD (Subagent-Driven Development) Design Brief  
-**대상 구현 과업:** Task 5 (수동 재수집 API 및 운영 콘솔 UI), Task 6 (분석 뷰 및 Grafana 프로비저닝 대시보드)  
-**상위 설계/계획 참조:**  
-- 설계서: `docs/superpowers/specs/2026-09-01-pos-scm-grafana-mvp-design.md`  
-- 계획서: `docs/superpowers/plans/2026-09-01-pos-scm-grafana-mvp.md`  
+**문서 버전:** 1.0.0<br>
+**작성 기준일:** 2026-09-01<br>
+**문서 분류:** SDD (Subagent-Driven Development) Design Brief<br>
+**대상 구현 과업:** Task 5 (수동 재수집 API 및 운영 콘솔 UI), Task 6 (분석 뷰 및 Grafana 프로비저닝 대시보드)<br>
+**상위 설계/계획 참조:**<br>
+- 설계서: `docs/superpowers/specs/2026-09-01-pos-scm-grafana-mvp-design.md`<br>
+- 계획서: `docs/superpowers/plans/2026-09-01-pos-scm-grafana-mvp.md`<br>
 
 ---
 
@@ -18,13 +18,13 @@
 본 MVP의 운영 콘솔은 일반 소비자용 웹 서비스나 마케팅 랜딩 페이지가 아니며, 24/7 파이프라인의 무결성을 감시하고 필요시 안전하게 수동 복구를 수행하는 **절제된 프리미엄 운영 콘솔(Restrained Premium Operations-Console)** 엔지니어링 도구다.
 
 ### 1.2 핵심 설계 원칙
-1. **Restrained High-Density Aesthetic (절제된 고밀도 콘솔 심미성):**  
+1. **Restrained High-Density Aesthetic (절제된 고밀도 콘솔 심미성):**<br>
    시각적 장식(그라디언트, 불필요한 일러스트, 광고성 배너)을 철저히 배제하고, 높은 정보 밀도와 데이터 가독성을 최우선으로 하는 Slate/Zinc 뉴트럴 다크·라이트 톤의 전문 엔지니어링 콘솔 스타일을 적용한다.
-2. **Fail-Safe & Idempotency-First UX (안전 장치 및 멱등성 가시화):**  
+2. **Fail-Safe & Idempotency-First UX (안전 장치 및 멱등성 가시화):**<br>
    파괴적 작업(기존 데이터 덮어쓰기/삭제)에 대한 불안을 제거한다. 31일 초과 작업의 자동 분할 안내, 진행률의 실시간 폴링, 신규·갱신·동일·격리·실패의 6단 분기 결과를 명확히 드러내어 운영자가 멱등 처리 결과를 신뢰할 수 있게 돕는다.
-3. **Zero-Ambiguity Korean Microcopy (무모호성 한국어 마이크로카피):**  
+3. **Zero-Ambiguity Korean Microcopy (무모호성 한국어 마이크로카피):**<br>
    어색한 번역투나 축약형 영문 약어를 배제하고, POS·SCM 실무 및 데이터 파이프라인 운영 표준 한국어 용어를 일관되게 적용한다.
-4. **Strict Accessibility & Security-by-Design (접근성 및 내재된 보안):**  
+4. **Strict Accessibility & Security-by-Design (접근성 및 내재된 보안):**<br>
    W3C WCAG 2.1 AA 명도 대비 및 키보드 탐색 표준을 준수하며, 모든 동적 데이터 렌더링 시 XSS 공격을 원천 차단하는 DOM 정책을 적용한다.
 
 ### 1.3 범위 경계 (Approved Scope Boundaries)
@@ -100,7 +100,7 @@
 | `CANCELLED` | **사용자 취소** | `#1E293B` | `#64748B` | `⊘` Slash Circle | 트랜잭션 롤백/체크포인트 보존 후 정상 중단됨 |
 
 ### 3.3 타이포그래피 (Typography) 및 수치 렌더링
-- **기본 글꼴 (UI Body):** `Pretendard`, `-apple-system`, `BlinkMacSystemFont`, `Apple SD Gothic Neo`, `Segoe UI`, `Roboto`, `sans-serif`
+- **기본 글꼴 (UI Body):** `-apple-system`, `BlinkMacSystemFont`, `Apple SD Gothic Neo`, `Segoe UI`, `Roboto`, `sans-serif` (별도 웹폰트 다운로드 없음)
 - **모노스페이스 글꼴 (수치, ID, 타임스탬프):** `JetBrains Mono`, `SF Mono`, `Fira Code`, `ui-monospace`, `monospace`
 - **수치 가독성 규칙:** 모든 수치 및 테이블 셀에는 CSS `font-variant-numeric: tabular-nums`를 강제 적용하여 자릿수 변경 시 레이아웃 흔들림(Layout Shift)을 방지한다.
 
@@ -124,11 +124,11 @@
 ## 4. 반응형 레이아웃 및 컴포넌트 상태 명세 (Component Specs)
 
 ### 4.1 뷰포트 레이아웃 그리드
-- **Desktop (1280px ~ 1920px+):**  
+- **Desktop (1280px ~ 1920px+):**<br>
   최대 너비 `1440px` 중앙 정렬 컨테이너. 상단 제어판(Form) 4열 배치 (`데이터 종류 2열` + `시작/종료일시 4열` + `지점 3열` + `실행 버튼 3열`), 하단 데이터 그리드 12열 풀 와이드.
-- **Tablet (768px ~ 1279px):**  
+- **Tablet (768px ~ 1279px):**<br>
   제어판 2열 스택 구조. 데이터 그리드는 가로 스크롤(`overflow-x: auto`)을 지원하며 고정 열(작업 ID, 상태) 유지.
-- **Mobile (360px ~ 767px):**  
+- **Mobile (360px ~ 767px):**<br>
   제어판 1열 수직 스택. 데이터 그리드는 카드 뷰(Card Stack) 형태로 자동 전환하여 모바일에서도 각 작업의 지표 6종을 2x3 그리드로 가독성 높게 표시.
 
 ### 4.2 컴포넌트 상태 정의 (Interaction States)
@@ -180,7 +180,7 @@ sequenceDiagram
 
     Admin->>UI: 데이터 종류, 기간(예: 70일), 지점 선택 후 [재수집 요청] 클릭
     UI->>UI: 클라이언트 1차 유효성 검증 (시작일 <= 종료일, 미래 일시 차단)
-    
+
     alt 선택 기간이 31일을 초과하는 경우 (> 31일)
         UI->>Admin: [모달 A] 31일 자동 분할(3개 작업) 안내 및 확인 요청
         Admin->>UI: [확인 후 실행] 클릭
@@ -188,7 +188,7 @@ sequenceDiagram
 
     UI->>API: POST /admin/api/reprocessing { type, from, to, storeId }
     API->>DB: 중복 실행 중 작업 검사 (동일 유형/지점/중복기간 PENDING/RUNNING 여부)
-    
+
     alt 중복 작업이 이미 실행 중인 경우
         API-->>UI: 409 Conflict { code: 'DUPLICATE_RUNNING_JOB', message: '...' }
         UI-->>Admin: 경고 알림 ("동일 조건의 작업이 이미 진행 중입니다.")
@@ -227,14 +227,14 @@ sequenceDiagram
 
 - **트리거:** 사용자가 지정한 `(종료 일시 - 시작 일시)`가 31일을 초과할 때 (예: 2026-06-01 ~ 2026-08-10, 총 70일).
 - **모달 타이틀:** `재수집 작업 자동 분할 및 실행 확인`
-- **본문 안내 문구:**  
-  > *"선택하신 재수집 기간(70일)은 단일 작업 최대 허용 범위(31일)를 초과합니다.*  
+- **본문 안내 문구:**<br>
+  > *"선택하신 재수집 기간(70일)은 단일 작업 최대 허용 범위(31일)를 초과합니다.*<br>
   > *시스템 안정성과 원활한 트랜잭션 처리를 위해 아래와 같이 **총 3건의 작업**으로 자동 분할하여 순차 실행합니다."*
 - **분할 작업 목록 미리보기 테이블:**
   1. `1차 작업`: 2026-06-01 00:00:00 ~ 2026-07-02 00:00:00 (31일간)
   2. `2차 작업`: 2026-07-02 00:00:00 ~ 2026-08-02 00:00:00 (31일간)
   3. `3차 작업`: 2026-08-02 00:00:00 ~ 2026-08-10 23:59:59 (8일간)
-- **멱등성 안내 배너 (Info Box):**  
+- **멱등성 안내 배너 (Info Box):**<br>
   `ℹ 안내:` 기존 적재 데이터는 삭제되지 않으며, 동일 레코드는 안전하게 무시되거나 최신 상태로 갱신(UPSERT)됩니다.
 - **버튼 구성:**
   - `[취소]` (Secondary Button, ESC 키 매핑)
@@ -259,7 +259,7 @@ sequenceDiagram
   1. **헤더:** 작업 ID, 실패/격리 발생 일시 (KST), 총 격리 건수.
   2. **오류 분류 태그:** `SCHEMA_VALIDATION_FAILED`, `MISSING_MANDATORY_FIELD`, `TYPE_MISMATCH`.
   3. **실패 원인 요약 (Human-readable):** `"상품 단가 필드(unit_price) 누락으로 인한 Zod 스키마 검증 실패"`
-  4. **원본 페이로드 뷰어 (JSON Code Block):**  
+  4. **원본 페이로드 뷰어 (JSON Code Block):**<br>
      구조화된 원본 레코드 JSON 출력. 단, 고객 식별자나 민감 정보는 마스킹 처리.
   5. **액션 바:** `[클립보드 복사]`, `[해당 건 제외 재시도]`, `[닫기]`.
 
@@ -313,12 +313,12 @@ sequenceDiagram
    - 오류 알림 배너: `role="alert"`, `aria-live="assertive"`.
 
 ### 7.2 보안 UX 명세 (OWASP XSS 방지 및 세션 보안)
-1. **Strict DOM Text Rendering (XSS 방지):**  
+1. **Strict DOM Text Rendering (XSS 방지):**<br>
    사용자 입력값(지점명, 날짜 문자열) 및 서버에서 수신한 동적 데이터(오류 메시지, 원본 ID 등)를 렌더링할 때 JavaScript `innerHTML` 사용을 엄격히 금지한다. 반드시 `element.textContent = data` 또는 안전한 DOM 노드 생성 방식(`document.createTextNode`)만을 사용한다.
-2. **세션 쿠키 보안 정책:**  
+2. **세션 쿠키 보안 정책:**<br>
    운영 콘솔 인증 쿠키는 `HttpOnly; SameSite=Strict; Path=/admin` 플래그를 설정하여 클라이언트 스크립트 탈취(XSS) 및 CSRF 요청을 원천 차단한다.
-3. **Grafana 권한 격리:**  
-   Grafana 데이터 소스는 쓰기 권한이 없는 PostgreSQL 전용 조회 계정(`grafanareader`)을 사용하며, 접근 권한은 `db/migrations/002_views.sql`에 정의된 분석 뷰 5종의 `SELECT`로 엄격히 제한된다.
+3. **Grafana 권한 격리:**<br>
+   Grafana 데이터 소스는 쓰기 권한이 없는 PostgreSQL 전용 조회 계정(`grafanareader`)을 사용한다. 분석 뷰는 `db/migrations/007_analytics_views.sql`, base-table 권한 철회와 제한 뷰는 `db/migrations/008_analytics_security_fixes.sql`, 격리 요약 뷰는 `db/migrations/009_quarantine_payload_summary.sql`에 정의된다.
 
 ---
 
@@ -364,7 +364,7 @@ sequenceDiagram
 
 | 패널 ID / 위치 | 패널 유형 (Panel Type) | 패널 제목 (한국어) | 단위 (Unit) | SQL 쿼리 및 설명 |
 | :--- | :--- | :--- | :--- | :--- |
-| `p1-1` (Row 1) | **Stat** | **당일 누적 순매출액** | `currencyKRW` (원) | `SELECT sum(net_sales) FROM v_overview_daily WHERE $__timeFilter(date)` |
+| `p1-1` (Row 1) | **Stat** | **선택 기간 누적 순매출액** | `currencyKRW` (원) | `SELECT sum(net_sales) FROM v_overview_daily WHERE $__timeFilter(date)` |
 | `p1-2` (Row 1) | **Stat** | **전사 생산 달성률** | `percent (0-100)` | `SELECT avg(production_achievement_rate) FROM v_overview_daily WHERE $__timeFilter(date)` |
 | `p1-3` (Row 1) | **Stat** | **평균 할인율** | `percent (0-100)` | `SELECT avg(discount_rate) FROM v_overview_daily WHERE $__timeFilter(date)` |
 | `p1-4` (Row 1) | **Stat** | **총 주문 거래수** | `locale` (건) | `SELECT sum(transaction_count) FROM v_overview_daily WHERE $__timeFilter(date)` |
@@ -386,7 +386,7 @@ sequenceDiagram
 | `p2-4` (Row 1) | **Stat** | **평균 객단가 (ATV)** | `currencyKRW` | 순매출액 / 결제건수 |
 | `p2-5` (Row 1) | **Stat** | **전일 대비 증감율 (DoD)** | `percent` | 전일 동시간 대비 매출 증감율 (Color: 녹색 > 0%, 적색 < 0%) |
 | `p2-6` (Row 1) | **Stat** | **전주 대비 증감율 (WoW)** | `percent` | 전주 동요일 대비 매출 증감율 |
-| `p2-7` (Row 2) | **Time Series** | **시간대별 매출 및 결제 건수 추이** | 좌축: 원, 우축: 건 | 다중 Y축 (Bar + Line 복합 그래프) |
+| `p2-7` (Row 2) | **Time Series** | **일별 매출 및 결제 건수 추이** | 좌축: 원, 우축: 건 | 다중 Y축 (Bar + Line 복합 그래프) |
 | `p2-8` (Row 3) | **Bar Chart** | **매출 상위 TOP 10 상품** | `currencyKRW` | 가로 막대 그래프, 상위 10개 품목 정렬 |
 | `p2-9` (Row 3) | **Pie Chart** | **결제 수단별 매출 비중** | `percent` | 신용카드, 간편결제, 현금, 모바일쿠폰 |
 
@@ -448,23 +448,23 @@ sequenceDiagram
 
 ## 9. 공식 기술 문서 및 표준 출처 인용 (Technical Citations)
 
-1. **W3C Web Content Accessibility Guidelines (WCAG) 2.1 (Level AA):**  
-   - 텍스트 및 시각적 대비 (SC 1.4.3 Contrast Minimum): 일반 텍스트 4.5:1 이상, 대형 텍스트 3:1 이상 유지.  
-   - 키보드 접근성 및 포커스 제어 (SC 2.1.1 Keyboard, SC 2.4.7 Focus Visible): 대화형 요소 포커스 링 의무화 및 모달 다이얼로그 포커스 트랩.  
+1. **W3C Web Content Accessibility Guidelines (WCAG) 2.1 (Level AA):**<br>
+   - 텍스트 및 시각적 대비 (SC 1.4.3 Contrast Minimum): 일반 텍스트 4.5:1 이상, 대형 텍스트 3:1 이상 유지.<br>
+   - 키보드 접근성 및 포커스 제어 (SC 2.1.1 Keyboard, SC 2.4.7 Focus Visible): 대화형 요소 포커스 링 의무화 및 모달 다이얼로그 포커스 트랩.<br>
    - *출처:* [W3C WCAG 2.1 Recommendation](https://www.w3.org/TR/WCAG21/)
-2. **Grafana OSS 12 Dashboard & Provisioning Specification:**  
-   - 대시보드 스키마 버전, 패널 사양 (`stat`, `timeseries`, `barchart`, `table`, `gauge`, `piechart`), 10초 자동 갱신 `"refresh": "10s"` 표준.  
-   - 템플릿 변수 매크로 `$__timeFilter(column)` 및 읽기 전용 PostgreSQL 데이터 소스 프로비저닝 구조.  
+2. **Grafana OSS 12 Dashboard & Provisioning Specification:**<br>
+   - 대시보드 스키마 버전, 패널 사양 (`stat`, `timeseries`, `barchart`, `table`, `gauge`, `piechart`), 10초 자동 갱신 `"refresh": "10s"` 표준.<br>
+   - 템플릿 변수 매크로 `$__timeFilter(column)` 및 읽기 전용 PostgreSQL 데이터 소스 프로비저닝 구조.<br>
    - *출처:* [Grafana Dashboards Documentation](https://grafana.com/docs/grafana/latest/dashboards/)
-3. **PostgreSQL 16 Date/Time & Security Standards:**  
-   - 한국 표준시 표기: `TO_CHAR(created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')`.  
-   - 최소 권한 원칙: Grafana 연결 사용자(`grafanareader`)에 대한 분석 뷰 `SELECT` 전용 권한 부여.  
+3. **PostgreSQL 16 Date/Time & Security Standards:**<br>
+   - 한국 표준시 표기: `TO_CHAR(created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS')`.<br>
+   - 최소 권한 원칙: Grafana 연결 사용자(`grafanareader`)에 대한 분석 뷰 `SELECT` 전용 권한 부여.<br>
    - *출처:* [PostgreSQL 16 Documentation - Data Type Formatting Functions](https://www.postgresql.org/docs/16/functions-formatting.html)
-4. **Fastify 5 Security & Session Management Standards:**  
-   - `@fastify/cookie` 및 `@fastify/session` 기반 세션 쿠키 보안 플래그 (`HttpOnly; SameSite=Strict; Secure`).  
+4. **Fastify 5 Security & Session Management Standards:**<br>
+   - `@fastify/cookie` 및 `@fastify/session` 기반 세션 쿠키 보안 플래그 (`HttpOnly; SameSite=Strict; Secure`).<br>
    - *출처:* [Fastify Ecosystem Documentation](https://fastify.dev/docs/latest/)
-5. **OWASP Cross-Site Scripting (XSS) Prevention Cheat Sheet:**  
-   - 동적 HTML 삽입 시 `innerHTML` 전면 금지 및 콘텍스트 인식 DOM 속성(`textContent`, `setAttribute`) 사용 원칙.  
+5. **OWASP Cross-Site Scripting (XSS) Prevention Cheat Sheet:**<br>
+   - 동적 HTML 삽입 시 `innerHTML` 전면 금지 및 콘텍스트 인식 DOM 속성(`textContent`, `setAttribute`) 사용 원칙.<br>
    - *출처:* [OWASP Cheat Sheet Series - XSS Prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html)
 
 ---

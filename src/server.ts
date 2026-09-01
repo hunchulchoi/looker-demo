@@ -115,6 +115,34 @@ export async function initializeApplication(options: InitializeApplicationOption
   }
 }
 
+interface SignalSource {
+  once(event: 'SIGTERM' | 'SIGINT', listener: () => void): unknown;
+  off(event: 'SIGTERM' | 'SIGINT', listener: () => void): unknown;
+}
+
+export function installGracefulShutdown(
+  app: Pick<FastifyInstance, 'close' | 'log'>,
+  signalSource: SignalSource = process,
+): () => void {
+  let closing: Promise<void> | undefined;
+  const shutdown = (): void => {
+    if (closing) return;
+    closing = app.close()
+      .catch((error: unknown) => {
+        app.log.error({ event: 'graceful_shutdown_failed', error });
+        if (signalSource === process) process.exitCode = 1;
+      })
+      .finally(removeHandlers);
+  };
+  function removeHandlers(): void {
+    signalSource.off('SIGTERM', shutdown);
+    signalSource.off('SIGINT', shutdown);
+  }
+  signalSource.once('SIGTERM', shutdown);
+  signalSource.once('SIGINT', shutdown);
+  return removeHandlers;
+}
+
 function environmentNumber(name: string, fallback: number): number {
   const value = process.env[name];
   if (value === undefined) return fallback;
@@ -178,8 +206,14 @@ async function start(): Promise<void> {
     overlapMinutes: config.overlapMinutes,
   });
   const reprocessing = new ReprocessingService({ pool, ingestion, sourceSystem: 'mock' });
-  const reconciliation = new ReconciliationService({ adapter: source, pool, sourceSystem: 'mock' });
+  const reconciliation = new ReconciliationService({
+    adapter: source,
+    pool,
+    sourceSystem: 'mock',
+    onRecoveryJobAvailable: () => reprocessing.enqueue(),
+  });
   let stopSchedulers: (() => Promise<void>) | undefined;
+  let removeSignalHandlers = (): void => undefined;
   const app = buildServer({
     seed: config.mockSeed,
     now: sourceNow(),
@@ -189,8 +223,10 @@ async function start(): Promise<void> {
     isReady: () => ready,
     onGeneratorReady: (next) => { generate = next; },
     onClose: async () => {
+      ready = false;
       await stopSchedulers?.();
       await pool.end();
+      removeSignalHandlers();
     },
     logger: true,
     admin: {
@@ -202,23 +238,29 @@ async function start(): Promise<void> {
         : process.env.ADMIN_SECURE_COOKIES !== 'false',
     },
   });
-  stopSchedulers = await initializeApplication({
-    app,
-    port: config.port,
-    prepare: () => seedCatalogue(pool),
-    recover: () => reprocessing.start(),
-    bootstrap: () => bootstrapInitialIngestion({ generate, ingestion, now: sourceNow }),
-    verify: () => assertInitialDataCoverage(pool),
-    startSchedulers: () => startSchedulers({
-      generate,
-      ingestion,
-      reconciliation,
-      now: sourceNow,
-      logger: app.log,
-      generationIntervalMs: config.generationIntervalMs,
-    }),
-    markReady: () => { ready = true; },
-  });
+  removeSignalHandlers = installGracefulShutdown(app);
+  try {
+    stopSchedulers = await initializeApplication({
+      app,
+      port: config.port,
+      prepare: () => seedCatalogue(pool),
+      recover: () => reprocessing.start(),
+      bootstrap: () => bootstrapInitialIngestion({ generate, ingestion, now: sourceNow }),
+      verify: () => assertInitialDataCoverage(pool),
+      startSchedulers: () => startSchedulers({
+        generate,
+        ingestion,
+        reconciliation,
+        now: sourceNow,
+        logger: app.log,
+        generationIntervalMs: config.generationIntervalMs,
+      }),
+      markReady: () => { ready = true; },
+    });
+  } catch (error) {
+    removeSignalHandlers();
+    throw error;
+  }
 }
 
 async function seedCatalogue(pool: ReturnType<typeof createPool>): Promise<void> {

@@ -60,6 +60,8 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(response.body).toContain('재수집 작업 등록');
     expect(response.body).toContain('history-previous');
     expect(response.body).toContain('history-next');
+    expect(response.body).toContain('재수집 작업 관리');
+    expect(response.body).not.toContain('수집 상태 확인 중');
     expect(script.body).toContain("+09:00");
     expect(script.body).toContain("setAttribute('aria-valuenow'");
     expect(script.body).toContain('progressBar.style.width');
@@ -68,6 +70,7 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(script.body).toContain("'&offset='");
     expect(script.body).toContain("'&status=' + encodeURIComponent(activeFilter)");
     expect(stylesheet.body).not.toContain('@keyframes progress-slide');
+    expect(stylesheet.body).not.toContain('Pretendard');
   });
 
   it('wires the admin console through the application server builder', async () => {

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   validateCutoverSafety,
   validateImplementationEvidence,
+  validateRecoveryDatabasePersistence,
+  validateRolePasswordRotation,
 } from '../../scripts/docs-evidence.mjs';
 
 describe('requirements implementation evidence', () => {
@@ -188,4 +190,54 @@ psql -Atc 'select max(source_updated_at) from raw_records'
 failed vendor data is kept in a separate forensic dump and never merged.
 `;
   }
+});
+
+describe('operations recovery and credential evidence', () => {
+  it('accepts a restored database persisted before Compose starts', () => {
+    const guide = `
+scripts/restore.sh --confirm "$PG_BACKUP" "$RESTORED_DATABASE"
+sed -i "s/^POSTGRES_DB=.*/POSTGRES_DB=$RESTORED_DATABASE/" .env
+grep -Fx "POSTGRES_DB=$RESTORED_DATABASE" .env
+unset POSTGRES_DB
+docker compose up -d --build --wait
+`;
+    expect(() => validateRecoveryDatabasePersistence(guide)).not.toThrow();
+  });
+
+  it('rejects a restored database selected only in the current shell', () => {
+    const guide = `
+scripts/restore.sh --confirm "$PG_BACKUP" "$RESTORED_DATABASE"
+export POSTGRES_DB="$RESTORED_DATABASE"
+docker compose up -d --build --wait
+`;
+    expect(() => validateRecoveryDatabasePersistence(guide)).toThrow(/persist.*POSTGRES_DB|\.env/i);
+  });
+
+  it('accepts role rotation only when database and env changes precede ordered restarts', () => {
+    const guide = `
+ALTER ROLE pos_scm PASSWORD
+sed -i APP_DB_PASSWORD .env
+docker compose up -d --no-deps --force-recreate app
+curl --fail http://localhost:3000/health
+ALTER ROLE grafanareader PASSWORD
+sed -i GRAFANA_READER_PASSWORD .env
+docker compose up -d --no-deps --force-recreate grafana
+curl --fail http://localhost:3001/api/datasources/uid/pos-scm-postgres/health
+`;
+    expect(() => validateRolePasswordRotation(guide)).not.toThrow();
+  });
+
+  it('rejects role rotation that restarts before persisting the new secret', () => {
+    const guide = `
+ALTER ROLE pos_scm PASSWORD
+docker compose up -d --no-deps --force-recreate app
+sed -i APP_DB_PASSWORD .env
+curl --fail http://localhost:3000/health
+ALTER ROLE grafanareader PASSWORD
+sed -i GRAFANA_READER_PASSWORD .env
+docker compose up -d --no-deps --force-recreate grafana
+curl --fail http://localhost:3001/api/datasources/uid/pos-scm-postgres/health
+`;
+    expect(() => validateRolePasswordRotation(guide)).toThrow(/env.*before.*restart|rotation order/i);
+  });
 });

@@ -127,4 +127,35 @@ describe('mock data generator', () => {
     expect(overlap.every((record) => JSON.stringify(record) === JSON.stringify(firstById.get(record.id)))).toBe(true);
     expect(advanced.sales.some((record) => !firstById.has(record.id))).toBe(true);
   });
+
+  it('emits mapped payment methods and production waste cost dimensions used by dashboards', () => {
+    const data = generateInitialData('dashboard-dimensions', new Date('2026-09-07T00:00:00Z'), 7);
+    const originalSales = data.sales.filter((sale) => sale.payload.originalSaleId === undefined);
+
+    expect(new Set(originalSales.map((sale) => sale.payload.paymentMethod)).size).toBeGreaterThan(1);
+    expect(originalSales.every((sale) => typeof sale.payload.paymentMethod === 'string')).toBe(true);
+    expect(new Set(data.production.map((record) => record.payload.wasteReason)).size).toBeGreaterThan(1);
+    expect(data.production.every((record) =>
+      Number.isInteger(record.payload.unitCost) && record.payload.unitCost > 0,
+    )).toBe(true);
+  });
+
+  it('generates a distinct weekend sales volume instead of repeating weekday counts', () => {
+    const data = generateInitialData('weekday-weekend-volume', new Date('2026-09-07T00:00:00Z'), 7);
+    const counts = new Map<string, number>();
+    for (const sale of data.sales.filter((record) => record.payload.originalSaleId === undefined)) {
+      const day = sale.createdAt.slice(0, 10);
+      counts.set(day, (counts.get(day) ?? 0) + 1);
+    }
+    const weekdays: number[] = [];
+    const weekends: number[] = [];
+    for (const [day, count] of counts) {
+      const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
+      (weekday === 0 || weekday === 6 ? weekends : weekdays).push(count);
+    }
+
+    expect(new Set(weekdays)).toEqual(new Set([weekdays[0]]));
+    expect(new Set(weekends)).toEqual(new Set([weekends[0]]));
+    expect(weekends[0]).not.toBe(weekdays[0]);
+  });
 });

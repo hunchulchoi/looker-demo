@@ -28,6 +28,7 @@ export type SaleAdjustmentKind =
 
 export interface SalePayload {
   orderNumber: string;
+  paymentMethod: 'card' | 'cash' | 'mobile' | 'voucher';
   items: SaleItem[];
   grossAmount: number;
   discountAmount: number;
@@ -41,6 +42,8 @@ export interface ProductionPayload {
   plannedQuantity: number;
   actualQuantity: number;
   wasteQuantity: number;
+  wasteReason: string;
+  unitCost: number;
 }
 
 export type DiscountType = 'fixed' | 'percentage' | 'promotion';

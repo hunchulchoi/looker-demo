@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Pool } from 'pg';
 
 import { IngestionRepository } from '../../src/db/repositories.js';
 import type { SourceAdapter, SourceQuery } from '../../src/adapters/source.js';
 import { IngestionService } from '../../src/ingestion/service.js';
+import { startSchedulers } from '../../src/ingestion/scheduler.js';
 import type { SalePayload, SourceDataType, SourcePage, SourceRecord } from '../../src/domain/types.js';
 import { runMigrations } from '../../src/db/migrate.js';
 
@@ -20,6 +21,7 @@ const firstSale: SourceRecord<SalePayload> = {
   status: 'completed',
   payload: {
     orderNumber: 'ORD-1',
+    paymentMethod: 'card',
     items: [{ productId: 'product-1', quantity: 2, unitPrice: 1000, amount: 2000 }],
     grossAmount: 2000,
     discountAmount: 0,
@@ -63,6 +65,7 @@ describe('incremental ingestion service', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     if (!pool) return;
     await pool.query('drop trigger if exists fail_second_ingestion_page on sales');
     await pool.query('drop function if exists fail_second_ingestion_page()');
@@ -212,7 +215,7 @@ describe('incremental ingestion service', () => {
       type: 'sales',
       from: '2026-09-01T00:00:00Z',
       to: '2026-09-01T02:00:00Z',
-      mode: 'manual',
+      mode: 'automatic',
     });
 
     expect(result).toMatchObject({ inserted: 1, failed: 1 });
@@ -376,7 +379,7 @@ describe('incremental ingestion service', () => {
   });
 
   itWithDatabase('starts automatic collection at checkpoint minus overlap but preserves manual from', async () => {
-    await repository!.updateCheckpoint('mock', 'sales', '2026-09-01T01:00:00Z', null);
+    await repository!.updateCheckpoint('mock', 'sales', '2026-09-01T01:00:00Z');
     const adapter = new PagedSalesAdapter([{ items: [], nextCursor: null }]);
     const service = new IngestionService({
       adapter,
@@ -394,12 +397,206 @@ describe('incremental ingestion service', () => {
     });
     await service.ingest({
       type: 'sales',
+      from: '2026-09-01T00:55:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'automatic',
+    });
+    await service.ingest({
+      type: 'sales',
       from: '2026-08-31T00:00:00Z',
       to: '2026-09-01T02:00:00Z',
       mode: 'manual',
     });
 
-    expect(adapter.queries[0].from).toBe('2026-09-01T00:50:00.000Z');
-    expect(adapter.queries[1].from).toBe('2026-08-31T00:00:00Z');
+    expect(adapter.queries[0].from).toBe('2026-08-31T00:00:00.000Z');
+    expect(adapter.queries[1].from).toBe('2026-09-01T00:50:00.000Z');
+    expect(adapter.queries[2].from).toBe('2026-08-31T00:00:00Z');
+  });
+
+  itWithDatabase('preserves the scheduler requested 24-hour replay through the ingestion service', async () => {
+    const clock = new Date('2026-09-01T12:00:00.000Z');
+    await repository!.updateCheckpoint('mock', 'sales', '2026-09-01T11:30:00Z');
+    const adapter = new PagedSalesAdapter([{ items: [], nextCursor: null }]);
+    const service = new IngestionService({
+      adapter, repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+    const stop = startSchedulers({
+      generate: () => undefined,
+      ingestion: service,
+      reconciliation: { reconcile: async () => undefined },
+      now: () => clock,
+      dataTypes: ['sales'],
+      intervals: { incrementalMs: 60_000, hourlyReingestMs: 25, dailyReconciliationMs: 60_000 },
+    });
+
+    await vi.waitFor(() => expect(adapter.queries).toHaveLength(1), { timeout: 2_000, interval: 20 });
+
+    expect(adapter.queries[0]).toMatchObject({
+      from: '2026-08-31T12:00:00.000Z',
+      to: '2026-09-01T12:00:00.000Z',
+    });
+    await stop();
+  });
+
+  itWithDatabase('keeps the global checkpoint unchanged during store-scoped reprocessing so another store remains collectible', async () => {
+    const storeOne = { ...secondSale, id: 'store-one-late', storeId: 'store-1', updatedAt: '2026-09-01T02:00:00Z' };
+    const storeTwo = { ...firstSale, id: 'store-two-missed', storeId: 'store-2', updatedAt: '2026-09-01T01:40:00Z' };
+    const records = [storeTwo, storeOne];
+    const adapter: SourceAdapter = {
+      fetchPage: async (_type, query) => ({
+        items: records.filter((record) =>
+          (!query.storeId || record.storeId === query.storeId)
+          && record.updatedAt >= query.from
+          && record.updatedAt <= query.to),
+        nextCursor: null,
+      }),
+    };
+    await repository!.updateCheckpoint('mock', 'sales', '2026-09-01T00:30:00Z');
+    const service = new IngestionService({
+      adapter, repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    await service.ingest({
+      type: 'sales', from: '2026-09-01T01:50:00Z', to: '2026-09-01T02:10:00Z',
+      storeId: 'store-1', mode: 'manual',
+    });
+    expect(await repository!.getCheckpoint('mock', 'sales')).toMatchObject({
+      lastSuccessAt: '2026-09-01T00:30:00.000Z',
+    });
+
+    await service.ingest({
+      type: 'sales', from: '2026-09-01T01:45:00Z', to: '2026-09-01T02:10:00Z', mode: 'automatic',
+    });
+    await expect(pool!.query('select source_record_id from sales order by source_record_id')).resolves.toMatchObject({
+      rows: [{ source_record_id: 'store-one-late' }, { source_record_id: 'store-two-missed' }],
+    });
+  });
+
+  itWithDatabase('upserts repeated invalid records once and does not advance a quarantine-only checkpoint', async () => {
+    const invalid = {
+      ...secondSale,
+      id: 'invalid-repeat',
+      updatedAt: '2026-09-01T02:00:00Z',
+      payload: { orderNumber: 'missing-required-fields' },
+    };
+    await repository!.updateCheckpoint('mock', 'sales', '2026-09-01T00:30:00Z');
+    const service = new IngestionService({
+      adapter: new PagedSalesAdapter([{ items: [invalid], nextCursor: null }]),
+      repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    await service.ingest({ type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T03:00:00Z', mode: 'automatic' });
+    await service.ingest({ type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T03:00:00Z', mode: 'automatic' });
+
+    await expect(pool!.query('select count(*)::int as count from quarantined_records')).resolves.toMatchObject({
+      rows: [{ count: 1 }],
+    });
+    expect(await repository!.getCheckpoint('mock', 'sales')).toMatchObject({
+      lastSuccessAt: '2026-09-01T00:30:00.000Z',
+    });
+  });
+
+  itWithDatabase('resolves a matching quarantine when the same stable source record is corrected', async () => {
+    const invalid = { ...firstSale, id: 'corrected-sale', payload: { orderNumber: 'incomplete' } };
+    let page: SourcePage<unknown> = { items: [invalid], nextCursor: null };
+    const service = new IngestionService({
+      adapter: { fetchPage: async () => page },
+      repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+    await service.ingest({ type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T01:00:00Z', mode: 'manual' });
+    page = { items: [{ ...firstSale, id: 'corrected-sale' }], nextCursor: null };
+
+    await service.ingest({ type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T01:00:00Z', mode: 'manual' });
+
+    await expect(pool!.query(`
+      select count(*)::int as count from quarantined_records where resolved_at is null
+    `)).resolves.toMatchObject({ rows: [{ count: 0 }] });
+    await expect(pool!.query('select count(*)::int as count from v_quarantined_records_dashboard')).resolves.toMatchObject({
+      rows: [{ count: 0 }],
+    });
+  });
+
+  itWithDatabase('resolves only failures covered by a successful retry with the same store scope', async () => {
+    let fail = true;
+    const service = new IngestionService({
+      adapter: {
+        fetchPage: async () => {
+          if (fail) throw Object.assign(new Error('unavailable'), { statusCode: 503 });
+          return { items: [], nextCursor: null };
+        },
+      },
+      repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { maxAttempts: 1, sleep: async () => undefined },
+    });
+    await service.ingest({
+      type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T01:00:00Z',
+      storeId: 'store-1', mode: 'manual',
+    });
+    fail = false;
+    await service.ingest({
+      type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T01:00:00Z',
+      storeId: 'store-2', mode: 'manual',
+    });
+    await expect(pool!.query('select count(*)::int as count from ingestion_failures where resolved_at is null')).resolves.toMatchObject({
+      rows: [{ count: 1 }],
+    });
+
+    await service.ingest({
+      type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T01:00:00Z',
+      storeId: 'store-1', mode: 'manual',
+    });
+    await expect(pool!.query('select count(*)::int as count from ingestion_failures where resolved_at is null')).resolves.toMatchObject({
+      rows: [{ count: 0 }],
+    });
+  });
+
+  itWithDatabase('quarantines multi-item sales instead of silently attributing the order to the first item', async () => {
+    const multiItem = {
+      ...firstSale,
+      id: 'multi-item-sale',
+      payload: {
+        ...firstSale.payload,
+        items: [
+          firstSale.payload.items[0],
+          { productId: 'product-2', quantity: 1, unitPrice: 500, amount: 500 },
+        ],
+        grossAmount: 2500,
+        netAmount: 2500,
+      },
+    };
+    const service = new IngestionService({
+      adapter: new PagedSalesAdapter([{ items: [multiItem], nextCursor: null }]),
+      repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    await expect(service.ingest({
+      type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T01:00:00Z', mode: 'manual',
+    })).resolves.toMatchObject({ inserted: 0, quarantined: 1 });
+    await expect(pool!.query('select count(*)::int as count from sales')).resolves.toMatchObject({
+      rows: [{ count: 0 }],
+    });
+  });
+
+  itWithDatabase('updates business metadata when a source repeats the same timestamp with changed status', async () => {
+    let page: SourcePage<unknown> = { items: [firstSale], nextCursor: null };
+    const service = new IngestionService({
+      adapter: { fetchPage: async () => page },
+      repository: repository!, sourceSystem: 'mock', overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+    await service.ingest({ type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T01:00:00Z', mode: 'manual' });
+    page = { items: [{ ...firstSale, status: 'deleted' }], nextCursor: null };
+
+    await expect(service.ingest({
+      type: 'sales', from: '2026-09-01T00:00:00Z', to: '2026-09-01T01:00:00Z', mode: 'manual',
+    })).resolves.toMatchObject({ updated: 1, unchanged: 0 });
+    await expect(pool!.query("select status from sales where source_record_id = 'sale-1'")).resolves.toMatchObject({
+      rows: [{ status: 'deleted' }],
+    });
   });
 });
