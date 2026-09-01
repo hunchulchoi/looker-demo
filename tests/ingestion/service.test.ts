@@ -1,0 +1,195 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { Pool } from 'pg';
+
+import { IngestionRepository } from '../../src/db/repositories.js';
+import type { SourceAdapter, SourceQuery } from '../../src/adapters/source.js';
+import { IngestionService } from '../../src/ingestion/service.js';
+import type { SalePayload, SourceDataType, SourcePage, SourceRecord } from '../../src/domain/types.js';
+import { runMigrations } from '../../src/db/migrate.js';
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+const itWithDatabase = databaseUrl ? it : it.skip;
+
+const firstSale: SourceRecord<SalePayload> = {
+  id: 'sale-1',
+  storeId: 'store-1',
+  createdAt: '2026-09-01T00:30:00Z',
+  updatedAt: '2026-09-01T00:30:00Z',
+  status: 'completed',
+  payload: {
+    orderNumber: 'ORD-1',
+    items: [{ productId: 'product-1', quantity: 2, unitPrice: 1000, amount: 2000 }],
+    grossAmount: 2000,
+    discountAmount: 0,
+    netAmount: 2000,
+  },
+};
+
+const secondSale: SourceRecord<SalePayload> = {
+  ...firstSale,
+  id: 'sale-2',
+  createdAt: '2026-09-01T01:00:00Z',
+  updatedAt: '2026-09-01T01:00:00Z',
+  payload: { ...firstSale.payload, orderNumber: 'ORD-2' },
+};
+
+class PagedSalesAdapter implements SourceAdapter {
+  public readonly queries: SourceQuery[] = [];
+
+  constructor(private readonly pages: SourcePage<unknown>[]) {}
+
+  async fetchPage(type: SourceDataType, query: SourceQuery): Promise<SourcePage<unknown>> {
+    expect(type).toBe('sales');
+    this.queries.push(query);
+    return this.pages[query.cursor === 'cursor-1' ? 1 : 0] ?? { items: [], nextCursor: null };
+  }
+}
+
+describe('incremental ingestion service', () => {
+  let pool: Pool | undefined;
+  let repository: IngestionRepository | undefined;
+
+  beforeEach(async () => {
+    if (!databaseUrl) return;
+    pool = new Pool({ connectionString: databaseUrl });
+    await runMigrations(pool);
+    await pool.query(`
+      truncate table raw_records, sales, production, discounts, sync_checkpoints,
+        ingestion_runs, ingestion_failures, quarantined_records restart identity cascade
+    `);
+    repository = new IngestionRepository(pool);
+  });
+
+  afterEach(async () => {
+    await pool?.end();
+  });
+
+  itWithDatabase('stores a repeated page idempotently and retains two sales', async () => {
+    const adapter = new PagedSalesAdapter([
+      { items: [firstSale], nextCursor: 'cursor-1' },
+      { items: [secondSale], nextCursor: null },
+    ]);
+    const service = new IngestionService({
+      adapter,
+      repository: repository!,
+      sourceSystem: 'mock',
+      overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    const first = await service.ingest({
+      type: 'sales',
+      from: '2026-09-01T00:00:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'manual',
+    });
+    const second = await service.ingest({
+      type: 'sales',
+      from: '2026-09-01T00:00:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'manual',
+    });
+
+    expect(first).toMatchObject({ inserted: 2, updated: 0, unchanged: 0, failed: 0 });
+    expect(second).toMatchObject({ inserted: 0, updated: 0, unchanged: 2, failed: 0 });
+    await expect(pool!.query('select count(*)::int as count from sales')).resolves.toMatchObject({
+      rows: [{ count: 2 }],
+    });
+  });
+
+  itWithDatabase('does not advance the checkpoint when a later page transaction fails', async () => {
+    const adapter = new PagedSalesAdapter([
+      { items: [firstSale], nextCursor: 'cursor-1' },
+      { items: [{ ...secondSale, id: 'fail-record' }], nextCursor: null },
+    ]);
+    await pool!.query(`
+      create function fail_second_ingestion_page() returns trigger language plpgsql as $$
+      begin
+        if new.source_record_id = 'fail-record' then raise exception 'forced second page failure'; end if;
+        return new;
+      end $$;
+      create trigger fail_second_ingestion_page before insert or update on sales
+        for each row execute function fail_second_ingestion_page();
+    `);
+    const service = new IngestionService({
+      adapter,
+      repository: repository!,
+      sourceSystem: 'mock',
+      overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    const result = await service.ingest({
+      type: 'sales',
+      from: '2026-09-01T00:00:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'manual',
+    });
+
+    expect(result).toMatchObject({ inserted: 1, failed: 1 });
+    await expect(
+      pool!.query<{ last_success_at: Date }>(
+        "select last_success_at from sync_checkpoints where source_system = 'mock' and data_type = 'sales'",
+      ),
+    ).resolves.toMatchObject({ rows: [{ last_success_at: new Date('2026-09-01T00:30:00.000Z') }] });
+  });
+
+  itWithDatabase('quarantines an invalid record while saving the valid record in its page', async () => {
+    const invalidSale = {
+      ...secondSale,
+      id: 'invalid-sale',
+      payload: { orderNumber: 'missing monetary fields' },
+    };
+    const adapter = new PagedSalesAdapter([{ items: [firstSale, invalidSale], nextCursor: null }]);
+    const service = new IngestionService({
+      adapter,
+      repository: repository!,
+      sourceSystem: 'mock',
+      overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    const result = await service.ingest({
+      type: 'sales',
+      from: '2026-09-01T00:00:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'manual',
+    });
+
+    expect(result).toMatchObject({ inserted: 1, quarantined: 1, failed: 0 });
+    await expect(pool!.query('select count(*)::int as count from quarantined_records')).resolves.toMatchObject({
+      rows: [{ count: 1 }],
+    });
+    await expect(pool!.query('select count(*)::int as count from raw_records')).resolves.toMatchObject({
+      rows: [{ count: 2 }],
+    });
+  });
+
+  itWithDatabase('starts automatic collection at checkpoint minus overlap but preserves manual from', async () => {
+    await repository!.updateCheckpoint('mock', 'sales', '2026-09-01T01:00:00Z', null);
+    const adapter = new PagedSalesAdapter([{ items: [], nextCursor: null }]);
+    const service = new IngestionService({
+      adapter,
+      repository: repository!,
+      sourceSystem: 'mock',
+      overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+
+    await service.ingest({
+      type: 'sales',
+      from: '2026-08-31T00:00:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'automatic',
+    });
+    await service.ingest({
+      type: 'sales',
+      from: '2026-08-31T00:00:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'manual',
+    });
+
+    expect(adapter.queries[0].from).toBe('2026-09-01T00:50:00.000Z');
+    expect(adapter.queries[1].from).toBe('2026-08-31T00:00:00Z');
+  });
+});
