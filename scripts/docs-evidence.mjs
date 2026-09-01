@@ -32,11 +32,36 @@ export function validateCutoverSafety(markdown) {
   if (!/현재[^\n]*(?:SOURCE_MODE|Mock)[^\n]*(?:구현하지 않았|구현되어 있지 않|지원하지 않)/i.test(markdown)) {
     throw new Error('cutover guide must state that the current Mock MVP does not implement vendor source mode');
   }
+  if (!markdown.split('\n').some((line) =>
+    /현재/i.test(line)
+    && /Mock-only|Mock 전용/i.test(line)
+    && /vendor(?: release)? acceptance/i.test(line)
+    && /실행할 수 없|수행할 수 없|cannot run/i.test(line))) {
+    throw new Error('cutover guide must state that the current Mock-only MVP cannot run vendor acceptance');
+  }
   if (!markdown.includes('SOURCE_MODE=vendor')) {
     throw new Error('vendor release acceptance must require SOURCE_MODE=vendor');
   }
   if (/scripts\/restore\.sh[^\n]*\$VENDOR_DATABASE/.test(markdown)) {
     throw new Error('vendor database must be fresh; must not restore a Mock dump into it');
+  }
+
+  const masterDataAcceptance = lineIndex(markdown, (line) =>
+    /vendor[ -]?master-data/i.test(line)
+    && /adapter|어댑터/i.test(line)
+    && /load|적재|로딩/i.test(line)
+    && /approved|승인/i.test(line)
+    && /stores/i.test(line)
+    && /products/i.test(line));
+  if (masterDataAcceptance < 0) {
+    throw new Error('vendor acceptance must require an approved stores/products master-data adapter and loading mapping');
+  }
+  const mockCatalogueDisable = lineIndex(markdown, (line) =>
+    /src\/mock\/catalog\.ts/.test(line)
+    && /seedCatalogue/.test(line)
+    && /must not execute|do not execute|실행하지 않|제거|비활성|disable|remove/i.test(line));
+  if (mockCatalogueDisable < 0) {
+    throw new Error('vendor acceptance must remove or disable src/mock/catalog.ts seedCatalogue in vendor mode');
   }
 
   const freshDatabase = commandIndex(markdown, /createdb[^\n]*\$VENDOR_DATABASE/);
@@ -51,6 +76,59 @@ export function validateCutoverSafety(markdown) {
   }
   if (vendorStart < zeroMockProof) {
     throw new Error('zero-Mock proof must complete before the vendor app starts or receives traffic');
+  }
+  if (masterDataAcceptance > freshDatabase || mockCatalogueDisable > freshDatabase) {
+    throw new Error('vendor master-data and Mock-catalogue acceptance must be defined before cutover database creation');
+  }
+
+  const mockCatalogueQuery = commandIndex(markdown, /mock_catalog_rows\s*=/i, vendorStart);
+  const mockCatalogueZero = commandIndex(markdown, /test\s+["']?\$mock_catalog_rows["']?\s*=\s*0/i, mockCatalogueQuery);
+  if (mockCatalogueQuery < vendorStart || mockCatalogueZero < mockCatalogueQuery) {
+    throw new Error('vendor startup must be followed by a zero-count proof for known Mock catalogue IDs and names');
+  }
+  const mockCatalogueProof = markdown.slice(mockCatalogueQuery, mockCatalogueZero);
+  for (const token of [
+    'stores', 'products',
+    'store-gangnam', 'store-hongdae', 'store-jamsil', 'store-yeouido', 'store-seongsu',
+    '강남점', '홍대점', '잠실점', '여의도점', '성수점',
+    'coffee', 'beverage', 'bakery', 'meal', '커피', '음료', '베이커리', '식사', '[1-5]',
+  ]) {
+    if (!mockCatalogueProof.includes(token)) {
+      throw new Error(`known Mock catalogue absence proof is incomplete: ${token}`);
+    }
+  }
+
+  const vendorSalesQuery = commandIndex(markdown, /vendor_sales_rows\s*=/i, mockCatalogueZero);
+  const vendorSalesPositive = commandIndex(markdown, /test\s+["']?\$vendor_sales_rows["']?\s*-gt\s*0/i, vendorSalesQuery);
+  const unmappedVendorSalesQuery = commandIndex(markdown, /unmapped_vendor_sales\s*=/i, vendorSalesPositive);
+  const unmappedVendorSalesZero = commandIndex(markdown, /test\s+["']?\$unmapped_vendor_sales["']?\s*=\s*0/i, unmappedVendorSalesQuery);
+  if (
+    vendorSalesQuery < mockCatalogueZero
+    || vendorSalesPositive < vendorSalesQuery
+    || unmappedVendorSalesQuery < vendorSalesPositive
+    || unmappedVendorSalesZero < unmappedVendorSalesQuery
+  ) {
+    throw new Error('vendor startup must prove non-empty vendor sales join approved master data');
+  }
+  const vendorMasterJoinProof = markdown.slice(unmappedVendorSalesQuery, unmappedVendorSalesZero);
+  for (const pattern of [
+    /from\s+sales/i,
+    /left\s+join\s+stores/i,
+    /left\s+join\s+products/i,
+    /store\.id\s*=\s*sale\.store_id/i,
+    /product\.id\s*=\s*sale\.product_id/i,
+    /store\.id\s+is\s+null/i,
+    /product\.id\s+is\s+null/i,
+    /source_system/i,
+  ]) {
+    if (!pattern.test(vendorMasterJoinProof)) {
+      throw new Error('vendor sales proof must detect store/product rows missing from approved master data');
+    }
+  }
+
+  const cutoverApproval = commandIndex(markdown, /CUTOVER_APPROVAL_RECORD\s*=/, vendorStart);
+  if (cutoverApproval < unmappedVendorSalesZero) {
+    throw new Error('Mock catalogue and vendor master-data checks must complete before cutover approval');
   }
 
   const rollbackStop = commandIndex(markdown, /docker compose[^\n]*\$VENDOR_ENV[^\n]*stop[^\n]*app[^\n]*grafana/, vendorStart);
@@ -89,6 +167,15 @@ function commandIndex(markdown, pattern, fromIndex = 0) {
   if (fromIndex < 0) return -1;
   const match = pattern.exec(markdown.slice(fromIndex));
   return match ? fromIndex + match.index : -1;
+}
+
+function lineIndex(markdown, predicate) {
+  let offset = 0;
+  for (const line of markdown.split('\n')) {
+    if (predicate(line)) return offset;
+    offset += line.length + 1;
+  }
+  return -1;
 }
 
 function isConcreteRepositoryPath(value) {

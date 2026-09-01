@@ -98,10 +98,65 @@ describe('vendor cutover safety evidence', () => {
     expect(() => validateCutoverSafety(guide)).toThrow(/SOURCE_MODE=vendor|zero-Mock/i);
   });
 
+  it('rejects a guide that does not say the current Mock-only MVP cannot run vendor acceptance', () => {
+    const guide = safeCutoverGuide().replace(
+      '현재 MVP는 Mock-only이고 SOURCE_MODE를 구현하지 않았으며 vendor acceptance를 실행할 수 없다.\n',
+      '현재 MVP는 SOURCE_MODE를 구현하지 않았다.\n',
+    );
+
+    expect(() => validateCutoverSafety(guide)).toThrow(/Mock-only|cannot run vendor acceptance/i);
+  });
+
+  it('rejects vendor acceptance that omits approved master-data loading', () => {
+    const guide = safeCutoverGuide()
+      .replace('vendor master-data adapter loads approved stores and products mappings.\n', '');
+
+    expect(() => validateCutoverSafety(guide)).toThrow(/master.data/i);
+  });
+
+  it('rejects vendor acceptance that leaves Mock catalogue seeding enabled', () => {
+    const guide = safeCutoverGuide()
+      .replace('vendor mode must not execute src/mock/catalog.ts seedCatalogue.\n', '');
+
+    expect(() => validateCutoverSafety(guide)).toThrow(/seedCatalogue|catalog/i);
+  });
+
+  it('rejects a sample-only query that does not cover every known Mock store identity', () => {
+    const guide = safeCutoverGuide().replace("'store-seongsu'", "'vendor-store'");
+
+    expect(() => validateCutoverSafety(guide)).toThrow(/incomplete.*store-seongsu/i);
+  });
+
+  it('rejects a vendor-sales check that does not join the mapped store key', () => {
+    const guide = safeCutoverGuide().replace(
+      'left join stores store on store.id = sale.store_id',
+      'left join stores store on true',
+    );
+
+    expect(() => validateCutoverSafety(guide)).toThrow(/missing from approved master data|master data/i);
+  });
+
+  it('rejects cutover approval before post-start Mock-catalogue and vendor-sales join checks', () => {
+    const verification = `mock_catalog_rows="$(psql -Atc \"select count(*) from stores, products where id in ('store-gangnam','store-hongdae','store-jamsil','store-yeouido','store-seongsu') or name in ('강남점','홍대점','잠실점','여의도점','성수점') or id ~ '^(coffee|beverage|bakery|meal)-[1-5]$' or name ~ '^(커피|음료|베이커리|식사) 상품 [1-5]$'\")"
+test "$mock_catalog_rows" = 0
+vendor_sales_rows="$(psql -Atc \"select count(*) from sales where source_system = 'vendor'\")"
+test "$vendor_sales_rows" -gt 0
+unmapped_vendor_sales="$(psql -Atc \"select count(*) from sales sale left join stores store on store.id = sale.store_id left join products product on product.id = sale.product_id where sale.source_system = 'vendor' and (store.id is null or (sale.product_id is not null and product.id is null))\")"
+test "$unmapped_vendor_sales" = 0`;
+    const guide = safeCutoverGuide().replace(
+      `${verification}\nCUTOVER_APPROVAL_RECORD=approved-change-123`,
+      `CUTOVER_APPROVAL_RECORD=approved-change-123\n${verification}`,
+    );
+
+    expect(() => validateCutoverSafety(guide)).toThrow(/before.*cutover|cutover.*before|catalog|master.data/i);
+  });
+
   function safeCutoverGuide(): string {
     return `
-현재 MVP는 SOURCE_MODE를 구현하지 않았으며 vendor release acceptance 전에는 아래 명령을 실행하지 않는다.
+현재 MVP는 Mock-only이고 SOURCE_MODE를 구현하지 않았으며 vendor acceptance를 실행할 수 없다.
 SOURCE_MODE=vendor
+vendor master-data adapter loads approved stores and products mappings.
+vendor mode must not execute src/mock/catalog.ts seedCatalogue.
 docker compose stop app grafana
 BACKUP_DIR=/srv/recovery scripts/backup.sh
 docker compose exec -T postgres createdb --username postgres "$VENDOR_DATABASE"
@@ -109,6 +164,14 @@ docker compose --env-file "$VENDOR_ENV" run --rm --no-deps --entrypoint node app
 mock_rows="$(docker compose exec -T postgres psql -Atc \"select count(*) from raw_records where source_system = 'mock'\")"
 test "$mock_rows" = 0
 docker compose --env-file "$VENDOR_ENV" up -d app
+mock_catalog_rows="$(psql -Atc \"select count(*) from stores, products where id in ('store-gangnam','store-hongdae','store-jamsil','store-yeouido','store-seongsu') or name in ('강남점','홍대점','잠실점','여의도점','성수점') or id ~ '^(coffee|beverage|bakery|meal)-[1-5]$' or name ~ '^(커피|음료|베이커리|식사) 상품 [1-5]$'\")"
+test "$mock_catalog_rows" = 0
+vendor_sales_rows="$(psql -Atc \"select count(*) from sales where source_system = 'vendor'\")"
+test "$vendor_sales_rows" -gt 0
+unmapped_vendor_sales="$(psql -Atc \"select count(*) from sales sale left join stores store on store.id = sale.store_id left join products product on product.id = sale.product_id where sale.source_system = 'vendor' and (store.id is null or (sale.product_id is not null and product.id is null))\")"
+test "$unmapped_vendor_sales" = 0
+CUTOVER_APPROVAL_RECORD=approved-change-123
+test -n "$CUTOVER_APPROVAL_RECORD"
 
 docker compose --env-file "$VENDOR_ENV" stop app grafana
 scripts/restore.sh --confirm "$PRE_CUTOVER_PG_BACKUP" "$ROLLBACK_DATABASE"

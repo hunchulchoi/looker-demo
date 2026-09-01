@@ -115,7 +115,7 @@
 
 ## 6. Mock → 실 API 어댑터 교체 절차
 
-현재 MVP는 Mock 전용이고 `SOURCE_MODE`를 구현하지 않았으며 vendor release로 사용할 수 없다. 아래 vendor 명령은 단순 환경변수 설정으로 현재 MVP에 활성화되는 기능이 아니다. 먼저 3번의 **vendor release acceptance**를 코드와 테스트로 구현·승인해야 하며, 그 전에는 4~7번을 실행하지 않는다.
+현재 MVP는 Mock-only이고 `SOURCE_MODE`를 구현하지 않았으며 vendor acceptance를 실행할 수 없다. 현재 코드를 실 API release로 승인하거나 아래 명령을 단순 환경변수 설정으로 활성화해서는 안 된다. 먼저 2~3번의 **vendor release acceptance**를 코드와 테스트로 구현·승인해야 하며, 그 전에는 4~7번을 실행하지 않는다.
 
 1. 작업 브랜치를 만들고 기존 어댑터 골격을 복사한다.
 
@@ -126,22 +126,26 @@
 
 2. 승인된 매핑 fixture와 민감값을 제거한 샌드박스 응답을 `tests/fixtures/vendor/`에 만들고, `tests/ingestion/vendor-source.test.ts`를 먼저 추가한다. `src/adapters/vendor-source.ts`가 `SourceAdapter`를 구현하도록 인증·URL·cursor·rate limit·필드 변환을 이 파일에 격리한다. 각 자료형의 paging, 경계 시각, 취소/수정, 429, 타임아웃, schema drift, 잘못된 레코드를 검증한다.
 
+   동일 release에 `src/adapters/vendor-master-data.ts`와 `tests/ingestion/vendor-master-data.test.ts`를 추가한다. **vendor master-data adapter는 승인된 stores와 products 매핑을 적재**해야 한다. 공급사의 지점/상품 endpoint 또는 승인된 기준 파일에서 안정 ID, 표시명, timezone, category, active 상태를 `stores`/`products`로 매핑하고 매핑 버전·승인자를 남긴다. 중복/공백 ID, 알 수 없는 category, 비활성 처리, 재실행 UPSERT를 fixture로 검증한다. 승인된 master data 적재는 매출·생산·할인 초기 수집보다 먼저 완료되어야 한다.
+
    ```bash
-   npm test -- tests/ingestion/vendor-source.test.ts
+   npm test -- tests/ingestion/vendor-source.test.ts tests/ingestion/vendor-master-data.test.ts
    ```
 
 3. **vendor release acceptance 게이트를 구현한다.** `src/config.ts`에 필수 enum `SOURCE_MODE=vendor`를 추가하고, 이 vendor release는 값 누락·`mock`·알 수 없는 값이면 시작 전에 종료해야 한다. `docker-compose.yml`은 `SOURCE_MODE`를 앱 컨테이너에 전달해야 한다. `src/server.ts`는 vendor 어댑터만 조립하고 Mock generator/route를 등록하지 않으며 ingestion/reprocessing/reconciliation의 `sourceSystem`을 승인된 공급사 고정 식별자로 사용해야 한다. 현재 Mock release의 선택 분기를 재사용하는 것이 아니라 별도 vendor 배포 계약으로 검증한다.
 
-   `tests/config.test.ts`에는 누락/`mock`/알 수 없는 모드의 시작 거부와 `vendor` 허용을, `tests/server.test.ts`에는 vendor 모드에서 Mock route가 없고 Mock 생성이 일어나지 않음을 추가한다. 아래 명령이 모두 통과한 commit만 `RELEASE_COMMIT`으로 승인한다.
+   vendor mode에서는 `src/mock/catalog.ts`를 import하지 않고 `src/server.ts`의 `seedCatalogue`를 실행하지 않는다. `prepare` 단계는 승인된 vendor master-data loader만 실행하고 그가 완료된 뒤에만 vendor 이벤트 bootstrap을 시작해야 한다. 현재 `src/server.ts`는 항상 `prepare: () => seedCatalogue(pool)`을 호출하므로, 이 경계를 코드와 테스트로 바꾸기 전에는 vendor acceptance를 통과할 수 없다.
+
+   `tests/config.test.ts`에는 누락/`mock`/알 수 없는 모드의 시작 거부와 `vendor` 허용을 추가한다. `tests/server.test.ts`는 vendor 모드에서 Mock route/generator가 없고 `seedCatalogue`가 호출되지 않으며, vendor master data 적재가 이벤트 bootstrap보다 먼저임을 검증해야 한다. 승인된 fixture를 쓰는 DB 통합 테스트는 알려진 Mock ID/이름 일치 건수 0, vendor 매출 1건 이상, 모든 vendor 매출의 승인된 활성 `stores`/`products` 참조를 검증해야 한다. 아래 명령이 모두 통과한 commit만 `RELEASE_COMMIT`으로 승인한다.
 
    ```bash
-   npm test -- tests/config.test.ts tests/server.test.ts tests/ingestion/vendor-source.test.ts tests/ingestion/service.test.ts tests/reprocessing/service.test.ts
+   npm test -- tests/config.test.ts tests/server.test.ts tests/ingestion/vendor-source.test.ts tests/ingestion/vendor-master-data.test.ts tests/ingestion/service.test.ts tests/reprocessing/service.test.ts
    npm run build
    git diff --check
-   git diff -- src/adapters/vendor-source.ts src/config.ts src/server.ts docker-compose.yml tests/config.test.ts tests/server.test.ts tests/fixtures/vendor tests/ingestion/vendor-source.test.ts
+   git diff -- src/adapters/vendor-source.ts src/adapters/vendor-master-data.ts src/config.ts src/server.ts docker-compose.yml tests/config.test.ts tests/server.test.ts tests/fixtures/vendor tests/ingestion/vendor-source.test.ts tests/ingestion/vendor-master-data.test.ts
    ```
 
-   이 acceptance가 “vendor release는 vendor 모드가 선택되지 않으면 기동 불가”와 “vendor 모드에는 Mock 생성 경로 없음”을 보증한다. 현 저장소의 Mock-only release는 이 조건을 충족하지 않으므로 실전환에 사용하면 안 된다.
+   이 acceptance가 “vendor release는 vendor 모드가 선택되지 않으면 기동 불가”, “Mock 생성·route·catalogue seed 경로 없음”, “승인된 vendor master data가 이벤트보다 먼저 적재됨”을 함께 보증한다. 현 저장소의 Mock-only release는 이 조건을 충족하지 않으므로 vendor acceptance 또는 실전환에 사용하면 안 된다.
 
 4. acceptance를 통과한 vendor commit으로 스테이징 전용 환경을 만든다. 별도 Compose project/volume의 빈 PostgreSQL만 사용하고 Mock dump를 복구하지 않는다. secret store의 값을 Git에서 제외된 `.env.staging`에 넣고 `SOURCE_MODE=vendor`를 명시한다.
 
@@ -167,12 +171,15 @@
    CUTOVER_SNAPSHOT="/srv/recovery/pos-scm-cutover-$CUTOVER_ID"
    PREVIOUS_RELEASE_COMMIT=REPLACE_WITH_CURRENT_DEPLOYED_COMMIT_SHA
    RELEASE_COMMIT=REPLACE_WITH_ACCEPTED_VENDOR_COMMIT_SHA
+   VENDOR_SOURCE_SYSTEM=REPLACE_WITH_APPROVED_VENDOR_SOURCE_SYSTEM
    VENDOR_DATABASE="pos_scm_vendor_${CUTOVER_ID//[TZ]/_}"
    PRE_CUTOVER_ENV="$CUTOVER_SNAPSHOT/pre-cutover.env"
    VENDOR_ENV="$CUTOVER_SNAPSHOT/vendor.env"
    install -d -m 700 "$CUTOVER_SNAPSHOT"
    git rev-parse --verify "${PREVIOUS_RELEASE_COMMIT}^{commit}"
    git rev-parse --verify "${RELEASE_COMMIT}^{commit}"
+   test "$VENDOR_SOURCE_SYSTEM" != REPLACE_WITH_APPROVED_VENDOR_SOURCE_SYSTEM
+   test "$VENDOR_SOURCE_SYSTEM" != mock
    install -m 600 .env "$PRE_CUTOVER_ENV"
    docker compose stop app grafana
    docker compose exec -T postgres sh -c \
@@ -198,7 +205,7 @@
 
    secret manager의 vendor endpoint·인증정보를 `VENDOR_ENV`에 주입한 뒤 승인자가 검토한다. `PRE_CUTOVER_ENV`, 원래 Mock DB와 `PRE_CUTOVER_PG_BACKUP`은 수정하지 않는다.
 
-6. PostgreSQL 서비스만 실행된 상태에서 **새 빈 vendor DB**를 만들고 schema migration을 실행한다. Mock dump나 기존 업무 DB를 복제하지 않는다. migration 뒤, 앱을 시작하거나 traffic을 전환하기 전에 `source_system='mock'` 건수가 `0`임을 명령으로 증명한다.
+6. PostgreSQL 서비스만 실행된 상태에서 **새 빈 vendor DB**를 만들고 schema migration을 실행한다. Mock dump나 기존 업무 DB를 복제하지 않는다. migration 뒤, 앱을 시작하거나 traffic을 전환하기 전에 `source_system='mock'` 건수가 `0`임을 명령으로 증명한다. 앱 시작 뒤에는 raw 건수만 다시 보지 않고, 알려진 Mock catalogue ID/이름 일치 건수와 vendor 매출→승인 master data 참조를 traffic 전환 승인 전에 검증한다.
 
    ```bash
    docker compose up -d --wait postgres
@@ -213,14 +220,53 @@
    curl --fail http://localhost:3000/health
    mock_rows="$(docker compose exec -T postgres psql --username postgres --dbname "$VENDOR_DATABASE" --tuples-only --no-align --command "select count(*) from raw_records where source_system = 'mock'" | tr -d '[:space:]')"
    test "$mock_rows" = 0
+   mock_catalog_rows="$(
+     docker compose --env-file "$VENDOR_ENV" exec -T postgres \
+       psql --username postgres --dbname "$VENDOR_DATABASE" --tuples-only --no-align \
+       --command "
+         select
+           (select count(*) from stores
+              where id = any (array['store-gangnam','store-hongdae','store-jamsil','store-yeouido','store-seongsu'])
+                 or name = any (array['강남점','홍대점','잠실점','여의도점','성수점']))
+           +
+           (select count(*) from products
+              where id ~ '^(coffee|beverage|bakery|meal)-[1-5]$'
+                 or name ~ '^(커피|음료|베이커리|식사) 상품 [1-5]$');
+       " | tr -d '[:space:]'
+   )"
+   test "$mock_catalog_rows" = 0
+   vendor_sales_rows="$(
+     docker compose --env-file "$VENDOR_ENV" exec -T postgres \
+       psql --username postgres --dbname "$VENDOR_DATABASE" --tuples-only --no-align \
+       --set=vendor_source="$VENDOR_SOURCE_SYSTEM" \
+       --command "select count(*) from sales where source_system = :'vendor_source'" \
+       | tr -d '[:space:]'
+   )"
+   test "$vendor_sales_rows" -gt 0
+   unmapped_vendor_sales="$(
+     docker compose --env-file "$VENDOR_ENV" exec -T postgres \
+       psql --username postgres --dbname "$VENDOR_DATABASE" --tuples-only --no-align \
+       --set=vendor_source="$VENDOR_SOURCE_SYSTEM" \
+       --command "
+         select count(*)
+         from sales sale
+         left join stores store on store.id = sale.store_id and store.active
+         left join products product on product.id = sale.product_id and product.active
+         where sale.source_system = :'vendor_source'
+           and (store.id is null or (sale.product_id is not null and product.id is null));
+       " | tr -d '[:space:]'
+   )"
+   test "$unmapped_vendor_sales" = 0
    docker compose --env-file "$VENDOR_ENV" exec -T postgres psql \
      --username postgres --dbname "$VENDOR_DATABASE" \
      --command 'select source_system, count(*) from raw_records group by source_system order by source_system'
+   CUTOVER_APPROVAL_RECORD=REPLACE_WITH_SIGNED_APPROVAL_ID
+   test "$CUTOVER_APPROVAL_RECORD" != REPLACE_WITH_SIGNED_APPROVAL_ID
    docker compose --env-file "$VENDOR_ENV" up -d --wait grafana
    curl --fail http://localhost:3001/api/health
    ```
 
-   vendor 원천 건수·금액·ID 표본과 Grafana datasource를 승인한 뒤에만 route를 전환한다. 두 zero-Mock 검사가 하나라도 실패하면 traffic을 열지 않고 7번 rollback을 수행한다.
+   `mock_catalog_rows=0`은 현재 `src/mock/catalog.ts`의 5개 지점 ID/이름과 4개 category×5개 상품 ID/이름 pattern이 `stores`/`products`에 하나도 없음을 의미한다. `vendor_sales_rows>0`은 공백 데이터베이스의 가짜 통과를 막고, `unmapped_vendor_sales=0`은 모든 vendor 매출이 활성 승인 지점과, `product_id`가 있는 경우 활성 승인 상품에 연결됨을 뜻한다. 승인자는 실제 결재/변경 기록 ID로 `CUTOVER_APPROVAL_RECORD`를 교체한다. 이 모든 검사, vendor 원천 건수·금액·ID 표본, Grafana datasource 승인 뒤에만 외부 route를 전환한다. raw/catalogue/master-data 검사가 하나라도 실패하면 traffic을 열지 않고 7번 rollback을 수행한다.
 
 7. 검증 실패 시 vendor 앱·Grafana를 먼저 중지해 모든 애플리케이션 write를 차단한다. 실패 vendor DB는 별도 접근제한 forensic dump(포렌식 사본)로 보존하고 rollback DB에 병합하지 않는다. 이것이 **원천 혼합 금지** 원칙이다. 이어서 pre-cutover Mock dump를 새 rollback DB에 복구하고, **앱이 계속 정지된 상태**에서 source 건수, KPI, canonical snapshot 세 가지를 비교한다. 세 비교가 모두 같은 뒤에만 직전 Mock commit을 선택하고 기동한다.
 
@@ -266,9 +312,12 @@
 ## 7. 전환 승인 체크리스트
 
 - [ ] 샌드박스/운영 endpoint, IP allowlist, 인증 교체 책임자 확정
+- [ ] vendor 지점·상품 master-data 원천, 안정 ID/이름/category/timezone/active 매핑, 버전·승인자 확정
 - [ ] 매출·생산·할인 필드 매핑과 가정 승인
 - [ ] 취소·환불·삭제·시간·금액 규칙 확정
 - [ ] 최대 호출량·타임아웃·경계·cursor 테스트
+- [ ] vendor mode의 Mock route/generator 미등록, `seedCatalogue` 미실행, master-data-first startup 테스트
+- [ ] vendor 시작 후 알려진 Mock catalogue ID/이름 일치 0, vendor 매출 1건 이상, 승인 master data 미매핑 0
 - [ ] 원천 대 DB 건수·금액·ID/해시 대사 통과
 - [ ] 인증 만료, 429/5xx, schema drift, 장애 기간 후 복구 훈련
 - [ ] rollback 방안, 백업 시점, 전환 창구, 승인자 기록
