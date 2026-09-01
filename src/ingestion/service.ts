@@ -18,6 +18,9 @@ export interface IngestionRequest {
   to: string;
   storeId?: string;
   mode: 'automatic' | 'manual';
+  reprocessingJobId?: number;
+  onPageCommitted?: (totals: IngestionResult) => Promise<void>;
+  shouldContinue?: () => Promise<boolean>;
 }
 
 export type IngestionResult = IngestionRunResult;
@@ -69,6 +72,7 @@ export class IngestionService {
       from,
       to: request.to,
       storeId: request.storeId,
+      reprocessingJobId: request.reprocessingJobId,
     });
     const result: IngestionResult = { received: 0, inserted: 0, updated: 0, unchanged: 0, quarantined: 0, failed: 0 };
     let cursor: string | undefined;
@@ -82,8 +86,10 @@ export class IngestionService {
           this.persistPage(page, runId, request.type, fetched.value.items, fetched.value.nextCursor),
         );
         add(result, pageResult);
+        await request.onPageCommitted?.({ ...result });
         cursor = fetched.value.nextCursor ?? undefined;
         if (!cursor) break;
+        if (request.shouldContinue && !await request.shouldContinue()) break;
       } catch (error) {
         result.failed += 1;
         errorMessage = error instanceof Error ? error.message : 'Unknown ingestion failure';

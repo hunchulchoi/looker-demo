@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 
 import { MockHttpSourceAdapter } from './adapters/mock-http-source.js';
+import { registerAdminRoutes, type AdminRouteOptions } from './admin/routes.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db/pool.js';
 import { IngestionRepository } from './db/repositories.js';
@@ -11,6 +12,7 @@ import { IngestionService } from './ingestion/service.js';
 import { generateInitialData, generateTick } from './mock/generator.js';
 import { registerMockRoutes } from './mock/routes.js';
 import { MockSourceStore } from './mock/store.js';
+import { ReprocessingService } from './reprocessing/service.js';
 
 export interface BuildServerOptions {
   initialData?: GeneratedData;
@@ -24,6 +26,7 @@ export interface BuildServerOptions {
   enableGeneration?: boolean;
   onGeneratorReady?: (generate: () => void) => void;
   logger?: boolean;
+  admin?: AdminRouteOptions;
 }
 
 function environmentNumber(name: string, fallback: number): number {
@@ -66,6 +69,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     errorRate: Math.max(0, Math.min(1, errorRate)),
     latencyMs: Math.max(0, latencyMs),
   });
+  if (options.admin) registerAdminRoutes(app, options.admin);
   app.get('/health', () => ({ status: 'ok' }));
   return app;
 }
@@ -73,13 +77,6 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
 async function start(): Promise<void> {
   const config = loadConfig(process.env);
   let generate = (): void => undefined;
-  const app = buildServer({
-    seed: config.mockSeed,
-    generationIntervalMs: config.generationIntervalMs,
-    enableGeneration: false,
-    onGeneratorReady: (next) => { generate = next; },
-    logger: true,
-  });
   const pool = createPool(config);
   const repository = new IngestionRepository(pool);
   const source = new MockHttpSourceAdapter({ baseUrl: `http://127.0.0.1:${config.port}` });
@@ -88,6 +85,19 @@ async function start(): Promise<void> {
     repository,
     sourceSystem: 'mock',
     overlapMinutes: config.overlapMinutes,
+  });
+  const reprocessing = new ReprocessingService({ pool, ingestion, sourceSystem: 'mock' });
+  const app = buildServer({
+    seed: config.mockSeed,
+    generationIntervalMs: config.generationIntervalMs,
+    enableGeneration: false,
+    onGeneratorReady: (next) => { generate = next; },
+    logger: true,
+    admin: {
+      service: reprocessing,
+      adminPasswordHash: config.adminPasswordHash,
+      secureCookies: process.env.NODE_ENV === 'production',
+    },
   });
   const reconciliation = new ReconciliationService({ adapter: source, pool, sourceSystem: 'mock' });
   let stopSchedulers: (() => Promise<void>) | undefined;

@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>POS·SCM 파이프라인 운영 콘솔</title>
+  <link rel="stylesheet" href="/admin/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">본문으로 바로가기</a>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <main id="login-view" class="login-layout">
+    <section class="login-panel" aria-labelledby="login-title">
+      <div class="brand-mark" aria-hidden="true">PS</div>
+      <p class="eyebrow">INTERNAL OPERATIONS</p>
+      <h1 id="login-title">POS·SCM 파이프라인 관리자 로그인</h1>
+      <p class="login-copy">승인된 운영자만 재수집 작업을 생성하고 실행 이력을 확인할 수 있습니다.</p>
+      <form id="login-form" novalidate>
+        <label for="admin-password">관리자 접근 비밀번호</label>
+        <input id="admin-password" name="password" type="password" required autocomplete="current-password"
+          placeholder="환경변수에 설정된 비밀번호를 입력하세요">
+        <p id="login-error" class="field-error" role="alert" hidden></p>
+        <button class="button button-primary button-block" type="submit">인증 및 콘솔 접속</button>
+      </form>
+      <p class="security-note">세션은 8시간 후 만료되며 브라우저 스크립트에서 접근할 수 없는 보안 쿠키로 유지됩니다.</p>
+    </section>
+  </main>
+
+  <div id="console-view" hidden>
+    <header class="global-header">
+      <div class="header-inner">
+        <div class="identity">
+          <span class="brand-mark brand-mark-small" aria-hidden="true">PS</span>
+          <div>
+            <p class="eyebrow">PIPELINE CONTROL</p>
+            <h1>POS·SCM 파이프라인 운영 콘솔</h1>
+          </div>
+        </div>
+        <div class="session-actions">
+          <span class="health-indicator"><span class="health-dot" aria-hidden="true"></span>수집 상태 확인 중</span>
+          <span class="session-user">운영자 <strong>admin</strong></span>
+          <button id="logout-button" class="button button-ghost" type="button">로그아웃</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content" class="app-shell">
+      <section class="section-heading" aria-labelledby="control-title">
+        <div>
+          <p class="eyebrow">MANUAL RECOVERY</p>
+          <h2 id="control-title">수동 재수집 제어판</h2>
+          <p>원본 데이터는 삭제하지 않습니다. 기존 멱등 UPSERT 경로로 신규·변경분만 안전하게 반영합니다.</p>
+        </div>
+        <span class="idempotency-badge">✓ 멱등 적재 보호</span>
+      </section>
+
+      <section class="panel control-panel">
+        <form id="reprocessing-form" class="control-grid" novalidate>
+          <div class="field">
+            <label for="data-type">수집 대상 데이터</label>
+            <select id="data-type" name="type">
+              <option value="all">전체 데이터 (매출·생산·할인 통합)</option>
+              <option value="sales">POS 매출 내역 (주문/결제)</option>
+              <option value="production">SCM 생산 실적 (계획/생산/폐기)</option>
+              <option value="discounts">프로모션 및 주문 할인</option>
+            </select>
+          </div>
+          <div class="date-fields">
+            <div class="field">
+              <label for="date-from">수집 시작 일시 (KST)</label>
+              <input id="date-from" name="from" type="datetime-local" required>
+            </div>
+            <span class="date-divider" aria-hidden="true">→</span>
+            <div class="field">
+              <label for="date-to">수집 종료 일시 (KST)</label>
+              <input id="date-to" name="to" type="datetime-local" required>
+            </div>
+          </div>
+          <div class="field">
+            <label for="store-id">대상 지점 선택</label>
+            <select id="store-id" name="storeId">
+              <option value="all">전 지점 (5개 지점 전체)</option>
+              <option value="store-gangnam">강남점</option>
+              <option value="store-hongdae">홍대점</option>
+              <option value="store-jamsil">잠실점</option>
+              <option value="store-yeouido">여의도점</option>
+              <option value="store-seongsu">성수점</option>
+            </select>
+          </div>
+          <button class="button button-primary submit-button" type="submit">재수집 작업 등록</button>
+          <p id="form-error" class="field-error form-error" role="alert" hidden></p>
+        </form>
+      </section>
+
+      <section aria-labelledby="active-title">
+        <div class="section-heading compact">
+          <div>
+            <p class="eyebrow">ACTIVE QUEUE</p>
+            <h2 id="active-title">진행 중인 작업 큐</h2>
+          </div>
+          <span id="last-updated" class="last-updated">마지막 갱신 —</span>
+        </div>
+        <div id="active-jobs" class="active-grid" aria-live="polite"></div>
+      </section>
+
+      <section aria-labelledby="history-title">
+        <div class="section-heading history-heading">
+          <div>
+            <p class="eyebrow">EXECUTION HISTORY</p>
+            <h2 id="history-title">재수집 실행 이력</h2>
+          </div>
+          <div id="status-filters" class="filter-tabs" role="group" aria-label="작업 상태 필터">
+            <button class="filter-tab active" type="button" data-filter="all" aria-pressed="true">전체</button>
+            <button class="filter-tab" type="button" data-filter="SUCCEEDED" aria-pressed="false">성공</button>
+            <button class="filter-tab" type="button" data-filter="PARTIAL" aria-pressed="false">부분완료</button>
+            <button class="filter-tab" type="button" data-filter="FAILED" aria-pressed="false">실패</button>
+            <button class="filter-tab" type="button" data-filter="CANCELLED" aria-pressed="false">취소</button>
+          </div>
+        </div>
+        <div class="panel table-panel">
+          <div id="history-loading" class="skeleton-list" aria-label="이력 불러오는 중">
+            <span></span><span></span><span></span>
+          </div>
+          <div id="history-empty" class="empty-state" hidden>
+            <span aria-hidden="true">📭</span>
+            <strong>선택한 조건에 해당하는 재수집 실행 이력이 없습니다.</strong>
+            <p>상단 제어판에서 새로운 재수집 작업을 등록해 주세요.</p>
+          </div>
+          <div id="history-table-wrap" class="table-wrap" hidden>
+            <table>
+              <thead><tr>
+                <th scope="col">작업</th><th scope="col">요청 범위</th><th scope="col">상태</th>
+                <th scope="col">수신</th><th scope="col">신규</th><th scope="col">갱신</th>
+                <th scope="col">동일</th><th scope="col">격리</th><th scope="col">실패</th><th scope="col">작업</th>
+              </tr></thead>
+              <tbody id="history-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="modal-backdrop" class="modal-backdrop" hidden>
+    <section id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-description">
+      <div class="modal-header">
+        <div>
+          <p class="eyebrow">SAFE OPERATION</p>
+          <h2 id="modal-title"></h2>
+        </div>
+        <button id="modal-close" class="icon-button" type="button" aria-label="대화상자 닫기">×</button>
+      </div>
+      <div id="modal-description" class="modal-content"></div>
+      <div id="modal-actions" class="modal-actions"></div>
+    </section>
+  </div>
+
+  <script src="/admin/app.js" defer></script>
+</body>
+</html>

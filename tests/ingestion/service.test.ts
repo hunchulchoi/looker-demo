@@ -102,6 +102,36 @@ describe('incremental ingestion service', () => {
     });
   });
 
+  itWithDatabase('reports committed page totals and stops before fetching the next page when cancelled', async () => {
+    const adapter = new PagedSalesAdapter([
+      { items: [firstSale], nextCursor: 'cursor-1' },
+      { items: [secondSale], nextCursor: null },
+    ]);
+    const service = new IngestionService({
+      adapter,
+      repository: repository!,
+      sourceSystem: 'mock',
+      overlapMinutes: 10,
+      retry: { sleep: async () => undefined },
+    });
+    const committed: Array<{ received: number; inserted: number }> = [];
+
+    const result = await service.ingest({
+      type: 'sales',
+      from: '2026-09-01T00:00:00Z',
+      to: '2026-09-01T02:00:00Z',
+      mode: 'manual',
+      onPageCommitted: async (totals) => {
+        committed.push({ received: totals.received, inserted: totals.inserted });
+      },
+      shouldContinue: async () => false,
+    });
+
+    expect(result).toMatchObject({ received: 1, inserted: 1, failed: 0 });
+    expect(committed).toEqual([{ received: 1, inserted: 1 }]);
+    expect(adapter.queries).toHaveLength(1);
+  });
+
   itWithDatabase('does not advance the checkpoint when a later page transaction fails', async () => {
     const adapter = new PagedSalesAdapter([
       { items: [firstSale], nextCursor: 'cursor-1' },

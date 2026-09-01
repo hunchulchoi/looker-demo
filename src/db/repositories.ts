@@ -35,6 +35,7 @@ export interface IngestionRunInput {
   from: string;
   to: string;
   storeId?: string;
+  reprocessingJobId?: number;
 }
 
 export interface IngestionRunResult {
@@ -219,9 +220,11 @@ export class IngestionRepository {
   async createRun(input: IngestionRunInput): Promise<number> {
     const result = await this.pool.query<{ id: number }>(
       `insert into ingestion_runs (
-        run_type, data_type, source_system, status, requested_from, requested_to, store_id
-      ) values ($1, $2, $3, 'RUNNING', $4, $5, $6) returning id`,
-      [input.runType.toUpperCase(), input.dataType, input.sourceSystem, input.from, input.to, input.storeId ?? null],
+        run_type, data_type, source_system, status, requested_from, requested_to, store_id,
+        reprocessing_job_id
+      ) values ($1, $2, $3, 'RUNNING', $4, $5, $6, $7) returning id`,
+      [input.runType.toUpperCase(), input.dataType, input.sourceSystem, input.from, input.to,
+        input.storeId ?? null, input.reprocessingJobId ?? null],
     );
     return result.rows[0].id;
   }
