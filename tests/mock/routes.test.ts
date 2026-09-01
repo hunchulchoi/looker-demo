@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { generateInitialData } from '../../src/mock/generator.js';
 import { buildServer } from '../../src/server.js';
@@ -21,6 +21,50 @@ describe('mock source routes', () => {
       expect(firstPage.nextCursor).not.toBeNull();
       expect(secondPage.items[0].id).not.toBe(firstPage.items[1].id);
       expect(new Set([...firstPage.items, ...secondPage.items].map((item) => item.id)).size).toBe(4);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('serializes only updatedAt and id in a page cursor', async () => {
+    const app = buildServer({
+      initialData: generateInitialData('cursor-shape', new Date('2026-09-01T00:00:00Z'), 1),
+    });
+
+    try {
+      const response = await app.inject({ url: '/api/pos/sales?limit=1' });
+      const page = response.json<{ nextCursor: string }>();
+      const cursor = JSON.parse(
+        Buffer.from(page.nextCursor, 'base64url').toString('utf8'),
+      ) as Record<string, unknown>;
+
+      expect(Object.keys(cursor).sort()).toEqual(['id', 'updatedAt']);
+      expect(cursor).not.toHaveProperty('payload');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('normalizes decoded cursor timestamps before comparing page keys', async () => {
+    const data = generateInitialData(
+      'cursor-normalization',
+      new Date('2026-09-01T00:00:00Z'),
+      1,
+    );
+    const app = buildServer({ initialData: data });
+
+    try {
+      const first = await app.inject({ url: '/api/pos/sales?limit=1' });
+      const item = first.json<{ items: Array<{ id: string; updatedAt: string }> }>().items[0];
+      const cursor = Buffer.from(
+        JSON.stringify({ updatedAt: item.updatedAt.replace('.000Z', 'Z'), id: '' }),
+      ).toString('base64url');
+      const response = await app.inject({
+        url: `/api/pos/sales?cursor=${encodeURIComponent(cursor)}&limit=1`,
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json<{ items: Array<{ id: string }> }>().items[0].id).toBe(item.id);
     } finally {
       await app.close();
     }
@@ -114,6 +158,32 @@ describe('mock source routes', () => {
     } finally {
       await errorApp.close();
       await latencyApp.close();
+    }
+  });
+
+  it('merges a generated tick into the API store at the configured interval', async () => {
+    vi.useFakeTimers();
+    const app = buildServer({
+      initialData: generateInitialData('tick-store', new Date('2026-09-01T00:00:00Z'), 1),
+      seed: 'tick-store',
+      clock: () => new Date('2026-09-01T00:00:00Z'),
+      generationIntervalMs: 10_000,
+    });
+
+    try {
+      const before = await app.inject({ url: '/api/pos/sales?limit=500' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const after = await app.inject({ url: '/api/pos/sales?limit=500' });
+
+      expect(before.json<{ items: Array<{ id: string }> }>().items).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: 'tick-sale-000001' })]),
+      );
+      expect(after.json<{ items: Array<{ id: string }> }>().items).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: 'tick-sale-000001' })]),
+      );
+    } finally {
+      await app.close();
+      vi.useRealTimers();
     }
   });
 });

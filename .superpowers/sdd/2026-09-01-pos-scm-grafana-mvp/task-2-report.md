@@ -104,4 +104,60 @@ Exit 0 with no whitespace errors.
 - All three negative transaction forms have `originalSaleId` and an explicit `adjustmentKind`, so a later net-sales consumer can treat the adjustment exactly once rather than independently reclassifying the original sale.
 - Range boundaries are inclusive after ISO normalization; pagination advances only past the `(updatedAt, id)` cursor pair, preventing duplicate page-boundary records.
 - Error rate is clamped to `[0, 1]`, latency to a non-negative value, and both are injectable for resilience tests.
-- Scope is limited to Task 2 Mock API/data concerns; no ingestion, scheduler, database repository, admin, or Grafana work was added.
+- Scope is limited to Task 2 Mock API/data concerns, including its required source-emission timer; no ingestion, reconciliation, database repository, admin, or Grafana work was added.
+
+## Fix Round 1
+
+### Changed files
+
+- `src/mock/generator.ts` — makes cancellation, partial-refund, and negative-adjustment selection mutually exclusive per original sale.
+- `src/mock/store.ts` — merges generated data, encodes only cursor keys, and canonicalizes decoded cursor timestamps.
+- `src/server.ts` — owns the configurable 10-second tick interval, merges tick data into the route store, and clears the interval on server close.
+- `tests/mock/generator.test.ts` — validates per-original adjustment uniqueness and a net-total invariant.
+- `tests/mock/routes.test.ts` — validates cursor privacy, timestamp normalization, and fake-timer tick visibility.
+
+### RED/GREEN evidence
+
+1. Adjustment invariant
+
+```text
+npm test -- tests/mock/generator.test.ts
+```
+
+RED exit 1: `expected true to be false` at the assertion that an original sale had not already received an adjustment. This reproduced the cancellation/partial-refund/negative-adjustment overlap. GREEN exit 0 after mutually exclusive selection: `5 passed`.
+
+2. Cursor payload
+
+```text
+npm test -- tests/mock/routes.test.ts
+```
+
+RED exit 1: decoded cursor keys included `createdAt`, `payload`, `status`, and `storeId` instead of only `id` and `updatedAt`. GREEN exit 0 after explicit key projection: `6 passed`.
+
+3. Cursor timestamp normalization
+
+```text
+npm test -- tests/mock/routes.test.ts
+```
+
+RED exit 1: a cursor containing the equivalent timestamp without milliseconds selected `sale-0-0-000004` instead of the expected first item `sale-0-3-000003`. GREEN exit 0 after `new Date(parsed.updatedAt).toISOString()`: `7 passed`.
+
+4. Timed tick appearance
+
+```text
+npm test -- tests/mock/routes.test.ts
+```
+
+RED exit 1: after `vi.advanceTimersByTimeAsync(10_000)`, the API response did not contain `tick-sale-000001`. GREEN exit 0 after interval-owned `generateTick` plus in-memory append: `8 passed`.
+
+### Fix Round 1 final verification
+
+```text
+npm test -- tests/mock/generator.test.ts
+npm test -- tests/mock/routes.test.ts
+npm test
+npm run build
+git diff --check
+```
+
+All commands exited 0. The full suite reported `15 passed | 3 skipped (18)`; the existing migration tests remain skipped without `TEST_DATABASE_URL`.

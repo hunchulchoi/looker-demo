@@ -105,6 +105,13 @@ function createAdjustment(
   };
 }
 
+function adjustmentKindFor(saleIndex: number): SaleAdjustmentKind | undefined {
+  if (saleIndex % 17 === 0) return 'cancellation';
+  if (saleIndex % 19 === 0) return 'partial_refund';
+  if (saleIndex % 23 === 0) return 'negative_adjustment';
+  return undefined;
+}
+
 function appendProduction(
   records: SourceRecord<ProductionPayload>[],
   day: Date,
@@ -168,9 +175,8 @@ function appendSales(
           },
         });
       }
-      if (saleIndex % 17 === 0) data.sales.push(createAdjustment(sale, 'cancellation', saleIndex));
-      if (saleIndex % 19 === 0) data.sales.push(createAdjustment(sale, 'partial_refund', saleIndex));
-      if (saleIndex % 23 === 0) data.sales.push(createAdjustment(sale, 'negative_adjustment', saleIndex));
+      const adjustmentKind = adjustmentKindFor(saleIndex);
+      if (adjustmentKind) data.sales.push(createAdjustment(sale, adjustmentKind, saleIndex));
       saleIndex += 1;
     }
   }

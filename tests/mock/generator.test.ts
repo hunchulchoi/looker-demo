@@ -53,6 +53,38 @@ describe('mock data generator', () => {
     ).toBe(3);
   });
 
+  it('applies at most one adjustment to an original sale and preserves its net-total invariant', () => {
+    const data = generateInitialData(
+      'adjustment-invariant',
+      new Date('2026-09-01T00:00:00Z'),
+      2,
+    );
+    const originals = data.sales.filter(
+      (sale) => sale.payload.originalSaleId === undefined,
+    );
+    const adjustments = data.sales.filter(
+      (sale) => sale.payload.originalSaleId !== undefined,
+    );
+    const adjustmentsByOriginal = new Map<string, (typeof adjustments)[number]>();
+
+    for (const adjustment of adjustments) {
+      const originalSaleId = adjustment.payload.originalSaleId!;
+      expect(adjustmentsByOriginal.has(originalSaleId)).toBe(false);
+      adjustmentsByOriginal.set(originalSaleId, adjustment);
+    }
+
+    const expectedNetTotal = originals.reduce((total, original) => {
+      const adjustment = adjustmentsByOriginal.get(original.id);
+      if (!adjustment) return total + original.payload.netAmount;
+      if (adjustment.payload.adjustmentKind === 'cancellation') return total;
+      return total + original.payload.netAmount + adjustment.payload.netAmount;
+    }, 0);
+
+    expect(data.sales.reduce((total, sale) => total + sale.payload.netAmount, 0)).toBe(
+      expectedNetTotal,
+    );
+  });
+
   it('generates deterministic tick data at the supplied UTC timestamp', () => {
     const tick = generateTick(
       'fixed',

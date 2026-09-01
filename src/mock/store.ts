@@ -21,8 +21,10 @@ interface Cursor {
 const byUpdatedAtAndId = <T>(left: SourceRecord<T>, right: SourceRecord<T>): number =>
   left.updatedAt.localeCompare(right.updatedAt) || left.id.localeCompare(right.id);
 
-function encodeCursor(cursor: Cursor): string {
-  return Buffer.from(JSON.stringify(cursor)).toString('base64url');
+function encodeCursor(record: Cursor): string {
+  return Buffer.from(
+    JSON.stringify({ updatedAt: record.updatedAt, id: record.id }),
+  ).toString('base64url');
 }
 
 function decodeCursor(encoded: string): Cursor {
@@ -39,7 +41,7 @@ function decodeCursor(encoded: string): Cursor {
     ) {
       throw new Error('Invalid cursor');
     }
-    return { updatedAt: parsed.updatedAt, id: parsed.id };
+    return { updatedAt: new Date(parsed.updatedAt).toISOString(), id: parsed.id };
   } catch {
     throw new Error('Invalid cursor');
   }
@@ -47,6 +49,12 @@ function decodeCursor(encoded: string): Cursor {
 
 export class MockSourceStore {
   constructor(private readonly data: GeneratedData) {}
+
+  append(next: GeneratedData): void {
+    this.data.sales.push(...next.sales);
+    this.data.production.push(...next.production);
+    this.data.discounts.push(...next.discounts);
+  }
 
   page<T>(type: SourceDataType, query: SourceQuery): SourcePage<T> {
     const cursor = query.cursor ? decodeCursor(query.cursor) : undefined;
