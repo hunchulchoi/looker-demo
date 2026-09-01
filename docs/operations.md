@@ -1,0 +1,160 @@
+# 배포·재수집·백업·장애 운영 매뉴얼
+
+## 1. 운영 기준
+
+- 모든 명령은 `docker-compose.yml`이 있는 저장소 최상위에서 실행한다.
+- 실서버에서는 `.env` 권한을 최소화하고, 비밀은 조직 secret manager로 이전한다.
+- TLS 리버스 프록시 뒤에서 `ADMIN_SECURE_COOKIES=true`로 운영한다. 현 Compose의 직접 포트 노출은 로컬/MVP용이다.
+- 이 MVP의 외부 페이지·SMS·메신저 알림은 미구현이므로 운영 담당자가 Grafana 운영 대시보드와 로그를 점검한다.
+
+## 2. 기동·중지·상태·로그
+
+```bash
+# 구성 검증
+docker compose config --quiet
+
+# 최초/변경 배포
+docker compose up -d --build
+
+# 상태
+docker compose ps
+curl --fail http://localhost:3000/health
+curl --fail http://localhost:3001/api/health
+
+# 전체/개별 로그
+docker compose logs --tail=200 app postgres grafana
+docker compose logs --since=30m app
+docker compose logs -f app
+
+# 데이터를 보존하고 중지/재가동
+docker compose stop
+docker compose up -d
+```
+
+`docker compose down --volumes`는 영구 데이터를 삭제하므로 정상 운영 절차에 포함하지 않는다.
+
+### 정상 기준
+
+- `docker compose ps`: 3개 서비스 `healthy`
+- `/health`: `{"status":"ok"}`; 초기 적재 중은 HTTP 503 `initializing`
+- Grafana 운영 대시보드: 최종 성공, 데이터 시각, 연속 실패, 미해결 실패/격리/대사/수동 작업 확인
+
+## 3. 수동 재수집
+
+### 화면
+
+1. <http://localhost:3000/admin>에 접속해 원본 관리자 비밀번호로 로그인한다.
+2. 자료형(`전체/매출/생산/할인`), KST 시작·종료, 지점을 선택한다. 종료는 현재보다 미래일 수 없다.
+3. 31일 초과 기간은 31일 이하 작업으로 자동 분할된다.
+4. 상태와 `수신/신규/갱신/동일/격리/실패` 건수를 확인한다. 격리/실패가 1 이상이면 오류 상세를 확인한다.
+5. `FAILED`/`PARTIAL` 작업은 원인을 해결한 후 **실패 작업 재실행**을 누른다. 실행 중 작업은 현재 페이지 트랜잭션 완료 후 취소된다.
+
+재수집은 기존 행을 삭제하지 않고 자동 수집과 같은 UPSERT 경로를 쓴다.
+
+### API/curl
+
+```bash
+COOKIE_JAR=/tmp/pos-scm-admin-cookie.txt
+read -rsp "운영 콘솔 비밀번호: " ADMIN_PASSWORD && echo
+export ADMIN_PASSWORD
+node -e 'process.stdout.write(JSON.stringify({password:process.env.ADMIN_PASSWORD}))' | \
+  curl --fail --silent --show-error -c "$COOKIE_JAR" \
+    -H 'content-type: application/json' --data-binary @- \
+    http://localhost:3000/admin/login
+unset ADMIN_PASSWORD
+
+curl --fail --silent --show-error -b "$COOKIE_JAR" \
+  -H 'content-type: application/json' \
+  -d '{"type":"sales","from":"2026-08-30T00:00:00+09:00","to":"2026-08-31T23:59:59+09:00","storeId":"all"}' \
+  http://localhost:3000/admin/api/reprocessing
+
+curl --fail --silent --show-error -b "$COOKIE_JAR" \
+  'http://localhost:3000/admin/api/reprocessing?limit=20'
+
+curl --fail --silent --show-error -b "$COOKIE_JAR" -X POST \
+  http://localhost:3000/admin/api/reprocessing/JOB_ID/retry
+
+curl --fail --silent --show-error -b "$COOKIE_JAR" -X POST \
+  http://localhost:3000/admin/api/reprocessing/JOB_ID/cancel
+
+curl --fail --silent --show-error -b "$COOKIE_JAR" -X POST \
+  http://localhost:3000/admin/logout
+rm -f "$COOKIE_JAR"
+```
+
+실제 비밀번호를 명령 이력에 남기지 말고, 운영 자동화에서는 secret store에서 body를 주입한다. `/tmp` cookie file은 사용 후 삭제한다. 위 예시의 `JOB_ID`는 목록/생성 응답의 숫자 ID로 바꾼다.
+
+## 4. 백업
+
+```bash
+# 기본: ./backups, 30일 초과 파일 삭제
+npm run backup
+
+# 별도 경로, 14일 보관
+BACKUP_DIR=/srv/pos-scm-backups BACKUP_RETENTION_DAYS=14 npm run backup
+```
+
+스크립트는 `pg_dump --format=custom --compress=6`을 쓰고 최종 파일 경로를 출력한다. 권장:
+
+- 매일 1회 + 배포/실 API 전환 직전 추가 백업
+- 서버와 장애 도메인이 다른 암호화 저장소로 복제
+- 백업 파일 크기·종료코드·SHA-256·보관 삭제 결과 기록
+- 월 1회 새 DB 이름으로 복구 훈련
+
+## 5. 복구
+
+`restore.sh`는 실수 방지를 위해 `--confirm`, 유효한 custom archive, **존재하지 않는 새 DB 이름**을 요구한다. 현재 운영 DB 위에 덮어쓰지 않는다.
+
+```bash
+scripts/restore.sh --confirm ./backups/pos_scm_YYYYMMDDTHHMMSSZ_PID.dump pos_scm_restore_yyyymmdd
+
+docker compose exec -T postgres psql -U postgres -d pos_scm_restore_yyyymmdd \
+  -c 'select count(*) from sales'
+```
+
+복구 검증 후 운영 전환은 별도 변경 창구에서 한다. 현 Compose의 `POSTGRES_DB`를 복구 DB로 바꾸어 앱·Grafana를 재생성하는 방식이나, 검증된 dump를 새 운영 DB에 복구하는 방식을 선택한다. 전환 전에 기존 DB 백업과 rollback 시점을 기록한다.
+
+## 6. 관리자 비밀번호 변경
+
+1. README 2.2 명령으로 새 `ADMIN_PASSWORD_HASH`를 만든다.
+2. `.env`의 해시를 교체한다.
+3. 앱만 재생성한다.
+
+```bash
+docker compose up -d --no-deps --force-recreate app
+curl --fail http://localhost:3000/health
+```
+
+세션은 앱 메모리에 8시간 보관되므로 재생성 시 모든 기존 세션이 종료된다. 이전 비밀번호 로그인 실패과 새 비밀번호 성공을 확인한다.
+
+## 7. Grafana 계정·데이터소스 관리
+
+- Grafana 초기 관리자는 `.env`의 `GRAFANA_ADMIN_USER/PASSWORD`로 생성된다. 이 환경변수는 **최초 생성 시** 영향이 크므로, 기동 후에는 Grafana UI의 Administration → Users and access에서 변경한다.
+- 관리자는 개인별 계정을 발급하고 공유 계정을 피한다. 최소 권한(Viewer/Editor/Admin)을 적용한다.
+- DB 데이터소스는 `grafanareader`를 사용하며 적재 테이블 직접 조회가 금지되어 있다. `GRAFANA_READER_PASSWORD`를 교체하면 DB role과 `.env`를 함께 변경하고 Grafana를 재생성한다.
+- 프로비저닝된 대시보드는 `allowUiUpdates: false`다. 영구 변경은 `grafana/dashboards/*.json`에 반영하고 Git 리뷰·테스트 후 배포한다.
+
+## 8. 장애 대응표
+
+| 증상 | 1차 확인 | 조치 | 복구 확인/에스컬레이션 |
+| --- | --- | --- | --- |
+| `/health` 503 지속 | `docker compose logs app postgres`, DB health | DB 용량/인증/마이그레이션 오류 해결 후 app 재시작 | 90일 coverage 확인; 초기 적재가 3회 실패하면 개발자 |
+| PostgreSQL `unhealthy` | `docker compose logs postgres`, disk | 디스크 확보, secret/volume 확인; 원본 볼륨 삭제 금지 | `pg_isready`; 손상 시 최신 검증 backup을 새 DB에 복구 |
+| Grafana 대시보드 빈 화면 | Grafana datasource health, app/DB health, 기간 필터 | `grafanareader` 비밀번호·view grant·`POSTGRES_DB` 확인, Grafana 재생성 | `/api/datasources/uid/pos-scm-postgres/health`; 지속 시 DB/Grafana 담당 |
+| `수집 지연` | 운영 dashboard, `ingestion_runs`, app log | 공급사 health/rate limit 확인, 자동 재시도 대기, 필요 시 영향 기간 수동 재수집 | 최종 성공/데이터 시각 회복; 3회 연속 실패나 SLA 초과 시 공급사 |
+| 401/403 | app log의 오류 유형, 키 만료 | secret 교체, clock skew/IP allowlist 확인, app 재생성 | 작은 조회 성공 후 누락 기간 재수집; 바로 보안/공급사 |
+| 429/5xx/타임아웃 | `ingestion_failures`/log, Retry-After | 자동 backoff 유지, 대량 수동 작업 중지, 공급사 상태 확인 | 체크포인트·건수 회복; 재시도 소진 시 공급사 |
+| 스키마/필수 필드 변경 | 격리 사유·샌드박스 응답 | 무분별 재시도 금지, 어댑터/매핑/테스트 수정 | 표본+과거 기간 재수집·대사; 공급사+개발자 |
+| 격리 증가 | 운영 콘솔/Grafana sanitized 메타데이터 | 원본 접근권한을 제한하고 유형별 원인 수정 | 해당 기간 재수집; 개인정보 노출 의심 시 보안 즉시 통보 |
+| 대사 불일치 | `reconciliation_results`, AUTO 작업 | 자동 재수집 종료 대기 후 다시 대사 | 반복 불일치는 매핑/취소 규칙 재검토 |
+| 수동 작업 `FAILED/PARTIAL` | 작업 상세·연결 ingestion failure | 원인 해결 후 retry; 같은 범위 동시 실행 금지 | 6개 counter와 최종 상태 확인 |
+| 중복 KPI 의심 | unique key 중복 SQL, 취소/환불 표본 | 원본 삭제 금지, 백업, 대사·SQL 뷰 검토 | smoke의 duplicate 0 + 업무 합계 대사; 개발/데이터 담당 |
+| 디스크 부족 | `df -h`, DB/Grafana 로그, backup 크기 | 로그/백업 보존 조정, 디스크 확장; DB 파일 수동 삭제 금지 | backup 성공, DB health, 신규 수집 확인 |
+
+## 9. 정기 점검
+
+| 주기 | 점검 |
+| --- | --- |
+| 매일 | 3 서비스 health, 지연/연속 실패/격리/대사, backup 성공 |
+| 매주 | 수동 재수집 표본, 용량 추이, 미해결 failure/quarantine, 접근 계정 |
+| 매월 | 새 DB 복구 훈련, secret/이미지/의존성 갱신 검토, 보존정책·RTO/RPO 적합성 |
