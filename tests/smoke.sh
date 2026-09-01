@@ -29,6 +29,8 @@ export APP_DB_PASSWORD="${APP_DB_PASSWORD:-smoke-app:p@ss/word?#%}"
 export GRAFANA_READER_PASSWORD="${GRAFANA_READER_PASSWORD:-smoke-reader:p@ss/word?#%}"
 export GRAFANA_ADMIN_USER="${GRAFANA_ADMIN_USER:-smoke-admin}"
 export GRAFANA_ADMIN_PASSWORD="${GRAFANA_ADMIN_PASSWORD:-smoke-grafana-password}"
+grafana_original_admin_password="$GRAFANA_ADMIN_PASSWORD"
+grafana_restored_admin_password="${GRAFANA_RESTORED_ADMIN_PASSWORD:-smoke-restored-grafana-password}"
 export ADMIN_PASSWORD="${ADMIN_PASSWORD:-smoke-admin-password}"
 export ADMIN_PASSWORD_HASH="${ADMIN_PASSWORD_HASH:-$(node -e 'const {scryptSync}=require("node:crypto"); const salt="smoke-salt"; process.stdout.write(`scrypt$${salt}$${scryptSync(process.env.ADMIN_PASSWORD, salt, 64).toString("base64url")}`)')}"
 export ADMIN_SECURE_COOKIES=false
@@ -47,6 +49,8 @@ fail() {
   printf 'FAIL: %s\n' "$*" >&2
   return 1
 }
+
+[[ "$grafana_restored_admin_password" != "$grafana_original_admin_password" ]] || fail 'Grafana restored credential must differ from the backup credential'
 
 pass() {
   printf 'PASS: %s\n' "$*"
@@ -103,7 +107,7 @@ capture_evidence_and_cleanup() {
 trap capture_evidence_and_cleanup EXIT
 
 for required in Dockerfile docker-compose.yml scripts/backup.sh scripts/restore.sh \
-  scripts/grafana-backup.sh scripts/grafana-restore.sh; do
+  scripts/grafana-backup.sh scripts/grafana-restore.sh scripts/grafana-reset-admin.sh; do
   [[ -f "$required" ]] || fail "required deployment file is missing: ${required}"
 done
 
@@ -180,13 +184,20 @@ if scripts/grafana-restore.sh "$grafana_backup_path" >/dev/null 2>&1; then
   fail 'Grafana restore ran without the explicit --confirm flag'
 fi
 scripts/grafana-restore.sh --confirm "$grafana_backup_path"
+GRAFANA_NEW_ADMIN_PASSWORD="$grafana_restored_admin_password" scripts/grafana-reset-admin.sh
+export GRAFANA_ADMIN_PASSWORD="$grafana_restored_admin_password"
 compose start grafana >/dev/null
 wait_for_http "$grafana_url/api/health"
+if curl --fail --silent --show-error \
+  --user "$GRAFANA_ADMIN_USER:$grafana_original_admin_password" \
+  "$grafana_url/api/user" >/dev/null 2>&1; then
+  fail 'Grafana restore still accepts the backed-up admin credential after reset'
+fi
 restored_grafana_login="$(curl --fail --silent --show-error \
   --user "$GRAFANA_ADMIN_USER:$GRAFANA_ADMIN_PASSWORD" \
   "$grafana_url/api/users/$grafana_user_id" | node -e 'let body="";process.stdin.on("data",c=>body+=c).on("end",()=>process.stdout.write(String(JSON.parse(body).login)))')"
 [[ "$restored_grafana_login" == 'dr-smoke-user' ]] || fail 'Grafana state restore did not recover the fixture account'
-pass 'Grafana state backup restores persisted accounts'
+pass 'Grafana state backup restores persisted accounts and resets the administrator credential'
 
 login_headers="$(mktemp)"
 curl --fail --silent --show-error --dump-header "$login_headers" \

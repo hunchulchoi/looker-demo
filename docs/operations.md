@@ -3,7 +3,7 @@
 ## 1. 운영 기준
 
 - 모든 명령은 `docker-compose.yml`이 있는 저장소 최상위에서 실행한다.
-- 운영 호스트에는 Docker Engine/Compose v2, Git, Bash 4+, `curl`이 필요하다. 호스트 Node.js/npm은 필요하지 않다.
+- 운영 호스트에는 Docker Engine/Compose v2, Git, Bash 4+, `curl`, 표준 Unix `install`/`sed`/`cmp`가 필요하다. 호스트 Node.js/npm은 필요하지 않다.
 - 실서버에서는 `.env` 권한을 최소화하고, 비밀은 조직 secret manager로 이전한다.
 - TLS 리버스 프록시 뒤에서 `ADMIN_SECURE_COOKIES=true`로 운영한다. 현 Compose의 직접 포트 노출은 로컬/MVP용이다.
 - 이 MVP의 외부 페이지·SMS·메신저 알림은 미구현이므로 운영 담당자가 Grafana 운영 대시보드와 로그를 점검한다.
@@ -114,14 +114,22 @@ docker compose start grafana
 curl --fail http://localhost:3001/api/health
 ```
 
-Grafana 상태 복구는 운영 Grafana가 중지된 상태와 명시적인 `--confirm`을 요구한다. 복구 전 현재 상태를 한 번 더 백업한다.
+Grafana 상태 복구는 운영 Grafana가 중지된 상태와 명시적인 `--confirm`을 요구한다. 복구 전 현재 상태를 한 번 더 백업한다. backup 당시 값과 다른 새 credential을 승인받아 secret manager와 `.env`의 `GRAFANA_ADMIN_PASSWORD`에 먼저 기록하고, 같은 값을 아래 prompt에 입력한다.
 
 ```bash
 docker compose stop grafana
 scripts/grafana-restore.sh --confirm ./backups/grafana/grafana_YYYYMMDDTHHMMSSZ_PID.tar.gz
+read -rsp "승인된 새 Grafana 관리자 비밀번호: " GRAFANA_NEW_ADMIN_PASSWORD && echo
+export GRAFANA_NEW_ADMIN_PASSWORD
+scripts/grafana-reset-admin.sh
 docker compose start grafana
 curl --fail http://localhost:3001/api/health
+curl --fail --user "$GRAFANA_ADMIN_USER:$GRAFANA_NEW_ADMIN_PASSWORD" \
+  http://localhost:3001/api/user
+unset GRAFANA_NEW_ADMIN_PASSWORD
 ```
+
+복구 archive의 `grafana.db`가 기존 관리자 password hash도 복원하므로 `.env`의 새 `GRAFANA_ADMIN_PASSWORD` 값(container의 `GF_SECURITY_ADMIN_PASSWORD`)만으로는 비밀번호가 바뀌지 않는다. 위 스크립트는 중지된 volume을 공식 Grafana CLI로 갱신한다. maintenance container는 `--rm`으로 제거되지만 실행 중 Docker 관리자에게는 secret 환경변수/CLI 인자가 보일 수 있으므로 승인된 단독 변경 창구에서 실행하고 터미널 transcript·디버그 로그를 남기지 않는다.
 
 ## 5. 복구
 
@@ -172,16 +180,24 @@ scripts/restore.sh --confirm "$PG_BACKUP" "$RESTORED_DATABASE"
 export POSTGRES_DB="$RESTORED_DATABASE"
 ```
 
-Grafana는 아직 시작하지 않은 상태에서 상태를 복구한다. 이어 앱·Grafana를 빌드해 세 서비스 health와 복구 DB를 검증한다.
+Grafana는 아직 시작하지 않은 상태에서 상태를 복구한다. backup 당시 값과 다른 새 credential을 승인받아 secret manager와 `.env`의 `GRAFANA_ADMIN_PASSWORD`에 먼저 기록하고, 같은 값을 prompt에 입력한다. 이어 앱·Grafana를 빌드해 세 서비스 health와 복구 DB를 검증한다.
 
 ```bash
 scripts/grafana-restore.sh --confirm "$GRAFANA_BACKUP"
+read -rsp "승인된 새 Grafana 관리자 비밀번호: " GRAFANA_NEW_ADMIN_PASSWORD && echo
+export GRAFANA_NEW_ADMIN_PASSWORD
+scripts/grafana-reset-admin.sh
 docker compose up -d --build --wait
 docker compose ps
 docker compose exec -T postgres psql -U postgres -d "$POSTGRES_DB" -c 'select count(*) from sales'
 curl --fail http://localhost:3000/health
 curl --fail http://localhost:3001/api/health
+curl --fail --user "$GRAFANA_ADMIN_USER:$GRAFANA_NEW_ADMIN_PASSWORD" \
+  http://localhost:3001/api/user
+unset GRAFANA_NEW_ADMIN_PASSWORD
 ```
+
+restore 후 CLI reset을 생략하면 새 호스트 `.env` 비밀번호가 아니라 archive에 있던 과거 비밀번호가 계속 유효하다.
 
 TLS/LB/DNS는 이 저장소가 소유하지 않으므로 실제 route 변경 명령은 조직의 승인된 네트워크 runbook을 사용한다. 변경 전에는 운영 hostname을 새 IP로만 해석해 사전 검증하고, 승인자가 route를 바꾼 직후 일반 hostname을 확인한다.
 
@@ -202,6 +218,8 @@ curl --fail http://localhost:3000/health
 ```
 
 DB까지 rollback해야 한다면 새 호스트의 앱·Grafana를 중지하고, 전환 전 PostgreSQL dump를 **다른 새 DB 이름**으로 `scripts/restore.sh --confirm` 복구한 뒤 `POSTGRES_DB`를 그 이름으로 바꾼다. Grafana도 전환 전 archive로 `scripts/grafana-restore.sh --confirm` 복구한다. 운영 DB 또는 volume을 덮어쓰거나 삭제하지 않는다.
+
+이 절차는 같은 source adapter release의 새 호스트 복구용이다. Mock → 실 API 첫 전환 rollback에는 직전 Mock release를 vendor 데이터가 기록된 DB에 절대 연결하지 않는다. [실 API 연동 가이드의 격리 DB 전환·rollback](data-integration.md#6-mock-실-api-어댑터-교체-절차)에 따라 pre-cutover dump의 새 clone과 pre-cutover config/Grafana만 사용하고, 실패 vendor 기간 데이터는 별도로 격리한다.
 
 ## 6. 관리자 비밀번호 변경
 

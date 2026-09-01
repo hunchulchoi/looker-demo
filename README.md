@@ -7,7 +7,7 @@ POS 매출, SCM 생산, 할인 데이터가 어떻게 자동 수집·복구되�
 ## 1. 준비물
 
 - Docker Engine 24+ 또는 Docker Desktop와 Docker Compose v2
-- Bash 4+와 `curl` (`git clone`으로 새 호스트를 복구할 때는 Git도 필요)
+- Bash 4+, `curl`, 표준 Unix `install`/`sed`/`cmp` (`git clone`으로 새 호스트를 복구할 때는 Git도 필요)
 - 기본 포트 `3000`, `3001`
 - 최소 4 GB 메모리가 있는 로컬 시연 환경
 

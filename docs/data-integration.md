@@ -107,6 +107,12 @@
 6. 매시간 최근 24시간을 중첩 재수집하고, 매일 최근 7일 원천 ID·해시를 DB와 대사한다.
 7. 대사 불일치는 `AUTO_RECONCILIATION` 재수집 작업을 중복 없이 만든다.
 
+### 보호 원본의 접근·보존 경계
+
+`raw_records/quarantined_records`에는 재처리와 스키마 원인 분석을 위해 원천 payload가 의도적으로 저장되며, 고객 원문이나 공급사 응답의 민감 필드가 포함될 수 있다. 따라서 “원문 미저장”을 보장하지 않는다. 이 두 테이블은 앱 쓰기 계정과 승인된 PostgreSQL DBA만 접근하고, `grafanareader`는 base table 권한이 철회되어 sanitized `v_quarantined_records_dashboard`만 조회한다. 관리자 API도 `safePayloadForType`이 허용한 수치·상태 요약만 반환한다.
+
+현재 MVP는 보호 원본을 자동 삭제하지 않는다. 실데이터 전환 전 발주자가 자료형별 보존일, 법적 보존, hold, 삭제 승인자와 backup 만료일을 정해야 하며, DB 원본과 별도 저장소 backup에 같은 정책을 적용한다. 운영자는 임의 SQL로 원본을 지우지 않고 승인된 보존 작업의 대상 건수·기간을 먼저 검토하고 복구 가능한 backup을 확인한 뒤 실행한다. 반면 `ingestion_runs`, `ingestion_failures`, 제한된 Grafana/관리자 뷰와 구조화 로그에는 공급사 오류 원문·인증정보를 저장하지 않고 고정 분류만 남긴다.
+
 ## 6. Mock → 실 API 어댑터 교체 절차
 
 현재 실행 경로는 Mock 전용이며 `SOURCE_MODE` 같은 런타임 전환 플래그는 구현되어 있지 않다. 실 API 전환은 아래의 명시적인 코드 변경·릴리스 절차다. 검증 없이 환경변수 하나로 운영 원천이 바뀐다고 가정하면 안 된다.
@@ -145,37 +151,83 @@
 
    수동 재수집 요청은 [운영 매뉴얼](operations.md#3-수동-재수집)의 Docker/curl 절차를 그대로 사용한다. 이 단계에서 초기 적재, 증분, 재시도, 재수집, 대사 장애 훈련까지 통과해야 한다.
 
-5. 전환 직전 PostgreSQL·Grafana 상태를 모두 백업하고 승인된 release commit을 기록한다. 운영 배포는 해당 commit으로만 수행한다.
+5. 첫 전환에서는 Mock DB에 vendor release를 연결하지 않는다. 승인된 release commit, 환경 파일, PostgreSQL, Grafana를 snapshot하고 앱·Grafana를 중지한 다음, snapshot dump를 **새 vendor 전용 DB**에 복구한다. vendor 환경 파일의 `POSTGRES_DB`는 이 새 DB만 가리켜야 한다.
 
    ```bash
+   CUTOVER_ID="$(date -u +%Y%m%dT%H%M%SZ)"
+   CUTOVER_SNAPSHOT="/srv/recovery/pos-scm-cutover-$CUTOVER_ID"
    PREVIOUS_RELEASE_COMMIT=REPLACE_WITH_CURRENT_DEPLOYED_COMMIT_SHA
    RELEASE_COMMIT="$(git rev-parse HEAD)"
+   VENDOR_DATABASE="pos_scm_vendor_${CUTOVER_ID//[TZ]/_}"
+   PRE_CUTOVER_ENV="$CUTOVER_SNAPSHOT/pre-cutover.env"
+   VENDOR_ENV="$CUTOVER_SNAPSHOT/vendor.env"
+   install -d -m 700 "$CUTOVER_SNAPSHOT"
    git rev-parse --verify "${PREVIOUS_RELEASE_COMMIT}^{commit}"
-   scripts/backup.sh
-   docker compose stop grafana
-   scripts/grafana-backup.sh
-   docker compose start grafana
-   git show --no-patch --oneline "$RELEASE_COMMIT"
+   install -m 600 .env "$PRE_CUTOVER_ENV"
+   docker compose stop app grafana
+   docker compose exec -T postgres sh -c \
+     'psql -U postgres -d "$POSTGRES_DB" -Atc "select source_system, count(*) from raw_records group by source_system order by source_system"' \
+     > "$CUTOVER_SNAPSHOT/pre-source-counts.tsv"
+   docker compose exec -T postgres sh -c \
+     'psql -U postgres -d "$POSTGRES_DB" -Atc "select count(*), min(occurred_at), max(occurred_at), sum(net_amount) from sales"' \
+     > "$CUTOVER_SNAPSHOT/pre-kpi.tsv"
+   PRE_CUTOVER_PG_BACKUP="$(BACKUP_DIR="$CUTOVER_SNAPSHOT" scripts/backup.sh)"
+   PRE_CUTOVER_GRAFANA_BACKUP="$(GRAFANA_BACKUP_DIR="$CUTOVER_SNAPSHOT" scripts/grafana-backup.sh)"
+   scripts/restore.sh --confirm "$PRE_CUTOVER_PG_BACKUP" "$VENDOR_DATABASE"
+   install -m 600 "$PRE_CUTOVER_ENV" "$VENDOR_ENV"
+   sed -i "s/^POSTGRES_DB=.*/POSTGRES_DB=$VENDOR_DATABASE/" "$VENDOR_ENV"
+   grep -Fx "POSTGRES_DB=$VENDOR_DATABASE" "$VENDOR_ENV"
    ```
 
-6. 승인된 전환 창구에서 운영 이미지를 새 commit으로 재빌드한 뒤 health, 작은 기간 재수집, Grafana datasource와 업무 합계를 확인한다.
+   secret manager의 vendor endpoint·인증정보를 `VENDOR_ENV`에 주입한 뒤 승인자가 검토한다. `PRE_CUTOVER_ENV`와 원래 Mock DB는 수정하지 않는다.
+
+6. 승인된 전환 창구에서 vendor commit과 vendor 전용 환경 파일로만 기동한다. 작은 기간 재수집, 원천 건수·금액·ID 표본, source system별 건수, Grafana datasource를 확인한 뒤에만 route를 전환한다.
 
    ```bash
    git switch --detach "$RELEASE_COMMIT"
-   docker compose config --quiet
-   docker compose up -d --build --wait
+   docker compose --env-file "$VENDOR_ENV" config --quiet
+   docker compose --env-file "$VENDOR_ENV" up -d --build --wait
    curl --fail http://localhost:3000/health
    curl --fail http://localhost:3001/api/health
+   docker compose --env-file "$VENDOR_ENV" exec -T postgres psql \
+     -U postgres -d "$VENDOR_DATABASE" \
+     -c 'select source_system, count(*) from raw_records group by source_system order by source_system'
    ```
 
-7. 검증 실패 시 앱을 직전 release로 되돌리고, 실 API 전환 중 기록된 데이터를 그대로 유지한 채 Mock release를 재생성한다. 데이터 자체 복원이 필요한 경우에만 승인된 변경 창구에서 [운영 매뉴얼](operations.md#5-복구)의 새 DB 복구 절차를 사용한다.
+7. 검증 실패 시 vendor 앱·Grafana를 먼저 중지해 추가 write를 차단한다. 실패 기간 데이터는 vendor 전용 DB와 별도 forensic dump에 보존하고 Mock DB로 복사하지 않는다. pre-cutover dump를 또 다른 새 rollback DB에 복구하고, pre-cutover config에서 그 DB 이름만 바꾼 환경 파일로 직전 Mock release를 기동한다. 이것이 **원천 혼합 금지** 원칙이다.
 
    ```bash
+   docker compose --env-file "$VENDOR_ENV" stop app grafana
+   FAILED_VENDOR_BACKUP_DIR="$CUTOVER_SNAPSHOT/failed-vendor"
+   FAILED_VENDOR_PG_BACKUP="$FAILED_VENDOR_BACKUP_DIR/vendor.dump"
+   install -d -m 700 "$FAILED_VENDOR_BACKUP_DIR"
+   docker compose --env-file "$VENDOR_ENV" exec -T postgres sh -c \
+     'pg_dump --username postgres --dbname "$POSTGRES_DB" --format=custom --compress=6' \
+     > "$FAILED_VENDOR_PG_BACKUP"
+   test -s "$FAILED_VENDOR_PG_BACKUP"
+   ROLLBACK_DATABASE="pos_scm_rollback_${CUTOVER_ID//[TZ]/_}"
+   ROLLBACK_ENV="$CUTOVER_SNAPSHOT/rollback.env"
+   scripts/restore.sh --confirm "$PRE_CUTOVER_PG_BACKUP" "$ROLLBACK_DATABASE"
+   install -m 600 "$PRE_CUTOVER_ENV" "$ROLLBACK_ENV"
+   sed -i "s/^POSTGRES_DB=.*/POSTGRES_DB=$ROLLBACK_DATABASE/" "$ROLLBACK_ENV"
+   scripts/grafana-restore.sh --confirm "$PRE_CUTOVER_GRAFANA_BACKUP"
    git switch --detach "$PREVIOUS_RELEASE_COMMIT"
-   docker compose up -d --build --wait
+   docker compose --env-file "$ROLLBACK_ENV" up -d --build --wait
    curl --fail http://localhost:3000/health
    curl --fail http://localhost:3001/api/health
+   docker compose --env-file "$ROLLBACK_ENV" exec -T postgres psql \
+     -U postgres -d "$ROLLBACK_DATABASE" -Atc \
+     'select source_system, count(*) from raw_records group by source_system order by source_system' \
+     > "$CUTOVER_SNAPSHOT/rollback-source-counts.tsv"
+   docker compose --env-file "$ROLLBACK_ENV" exec -T postgres psql \
+     -U postgres -d "$ROLLBACK_DATABASE" -Atc \
+     'select count(*), min(occurred_at), max(occurred_at), sum(net_amount) from sales' \
+     > "$CUTOVER_SNAPSHOT/rollback-kpi.tsv"
+   cmp "$CUTOVER_SNAPSHOT/pre-source-counts.tsv" "$CUTOVER_SNAPSHOT/rollback-source-counts.tsv"
+   cmp "$CUTOVER_SNAPSHOT/pre-kpi.tsv" "$CUTOVER_SNAPSHOT/rollback-kpi.tsv"
    ```
+
+   두 `cmp`가 모두 성공한 뒤에만 rollback route를 승인한다. 첫 전환의 source system 결과는 `mock`만 있어야 한다. 실패 vendor DB/dump는 접근 제한 상태로 보존정책 기간 동안 격리한다. 그 기간 데이터가 업무상 필요하면 공급사 ID·취소·중복 규칙을 대사한 별도 승인 migration으로만 새 vendor release에 반영하며, Mock rollback DB에는 병합하지 않는다.
 
 ## 7. 전환 승인 체크리스트
 

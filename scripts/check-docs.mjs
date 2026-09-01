@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
+import { validateImplementationEvidence } from './docs-evidence.mjs';
+
 const requiredDocuments = [
   'README.md',
   'docs/requirements.md',
@@ -22,7 +24,7 @@ checkRequiredScope();
 checkDirectDependencyNotices();
 
 console.log(`PASS: ${requiredDocuments.length} required delivery documents exist and local links resolve`);
-console.log('PASS: R-01..R-20 each provide exact executable verification commands');
+console.log('PASS: R-01..R-20 each map concrete implementation paths and exact verification commands');
 console.log('PASS: scope, handoff, DR, estimate, and direct-license topics are documented');
 
 function checkLocalLinks(file) {
@@ -69,6 +71,7 @@ function checkTraceability() {
   }
   for (const row of rows) {
     const cells = row.split('|').slice(1, -1).map((cell) => cell.trim());
+    validateImplementationEvidence(cells[0], cells[2] ?? '');
     const verification = cells[3] ?? '';
     const commands = [...verification.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
     if (!commands.some(isExecutableCommand)) {
@@ -86,6 +89,7 @@ function checkRequiredScope() {
   for (const required of [
     'RBAC', 'Google Workspace SSO', '비상 CSV', 'Grafana OSS', '500만~1,000만 원', '2~4주',
     'sourceSystem', 'scripts/restore.sh --confirm', 'Grafana 상태 백업', '소스 소유', '보장 가격',
+    'scripts/grafana-reset-admin.sh', '원천 혼합 금지', 'raw_records/quarantined_records', '자동 삭제하지 않는다',
   ]) {
     if (!corpus.includes(required)) fail(`required delivery topic is missing: ${required}`);
   }
