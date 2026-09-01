@@ -82,7 +82,7 @@ describe('ingestion scheduler', () => {
       to: '2026-09-01T12:00:15.000Z',
       mode: 'automatic',
     });
-    expect(recoveredIds).toContain('tick-sale-000001');
+    expect(recoveredIds).toContain('tick-sale-20260901120015000-000001');
     await stop();
   });
 

@@ -176,10 +176,10 @@ describe('mock source routes', () => {
       const after = await app.inject({ url: '/api/pos/sales?limit=500' });
 
       expect(before.json<{ items: Array<{ id: string }> }>().items).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({ id: 'tick-sale-000001' })]),
+        expect.arrayContaining([expect.objectContaining({ id: 'tick-sale-20260901000000000-000001' })]),
       );
       expect(after.json<{ items: Array<{ id: string }> }>().items).toEqual(
-        expect.arrayContaining([expect.objectContaining({ id: 'tick-sale-000001' })]),
+        expect.arrayContaining([expect.objectContaining({ id: 'tick-sale-20260901000000000-000001' })]),
       );
     } finally {
       await app.close();

@@ -9,7 +9,10 @@
     "start": "node dist/server.js",
     "test": "vitest run",
     "test:integration": "vitest run tests/db",
-    "db:migrate": "tsx src/db/migrate.ts"
+    "db:migrate": "tsx src/db/migrate.ts",
+    "smoke": "bash tests/smoke.sh",
+    "backup": "bash scripts/backup.sh",
+    "restore": "bash scripts/restore.sh"
   },
   "dependencies": {
     "fastify": "^5.6.0",

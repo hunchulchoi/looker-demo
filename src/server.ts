@@ -6,9 +6,11 @@ import { loadConfig } from './config.js';
 import { createPool } from './db/pool.js';
 import { IngestionRepository } from './db/repositories.js';
 import type { GeneratedData } from './domain/types.js';
+import type { SourceDataType } from './domain/types.js';
 import { ReconciliationService } from './ingestion/reconciliation.js';
 import { startSchedulers } from './ingestion/scheduler.js';
 import { IngestionService } from './ingestion/service.js';
+import { CATEGORIES, PRODUCTS, STORES } from './mock/catalog.js';
 import { generateInitialData, generateTick } from './mock/generator.js';
 import { registerMockRoutes } from './mock/routes.js';
 import { MockSourceStore } from './mock/store.js';
@@ -28,6 +30,35 @@ export interface BuildServerOptions {
   onClose?: () => void | Promise<void>;
   logger?: boolean;
   admin?: AdminRouteOptions;
+}
+
+interface StartupIngestion {
+  ingest(request: {
+    type: SourceDataType;
+    from: string;
+    to: string;
+    mode: 'automatic';
+  }): Promise<unknown>;
+}
+
+export async function bootstrapInitialIngestion(options: {
+  generate: () => void | Promise<void>;
+  ingestion: StartupIngestion;
+  now?: () => Date;
+  days?: number;
+}): Promise<void> {
+  const now = options.now ?? (() => new Date());
+  await options.generate();
+  const to = now();
+  const from = new Date(to.getTime() - (options.days ?? 90) * 24 * 60 * 60 * 1_000);
+  for (const type of ['sales', 'production', 'discounts'] as const) {
+    await options.ingestion.ingest({
+      type,
+      from: from.toISOString(),
+      to: to.toISOString(),
+      mode: 'automatic',
+    });
+  }
 }
 
 function environmentNumber(name: string, fallback: number): number {
@@ -78,8 +109,10 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
 
 async function start(): Promise<void> {
   const config = loadConfig(process.env);
+  const sourceNow = (): Date => new Date(Date.now() + config.mockClockOffsetMs);
   let generate = (): void => undefined;
   const pool = createPool(config);
+  await seedCatalogue(pool);
   const repository = new IngestionRepository(pool);
   const source = new MockHttpSourceAdapter({ baseUrl: `http://127.0.0.1:${config.port}` });
   const ingestion = new IngestionService({
@@ -93,6 +126,8 @@ async function start(): Promise<void> {
   let stopSchedulers: (() => Promise<void>) | undefined;
   const app = buildServer({
     seed: config.mockSeed,
+    now: sourceNow(),
+    clock: sourceNow,
     generationIntervalMs: config.generationIntervalMs,
     enableGeneration: false,
     onGeneratorReady: (next) => { generate = next; },
@@ -104,12 +139,35 @@ async function start(): Promise<void> {
     admin: {
       service: reprocessing,
       adminPasswordHash: config.adminPasswordHash,
-      secureCookies: process.env.NODE_ENV === 'production',
+      clock: sourceNow,
+      secureCookies: process.env.ADMIN_SECURE_COOKIES === undefined
+        ? process.env.NODE_ENV === 'production'
+        : process.env.ADMIN_SECURE_COOKIES !== 'false',
     },
   });
   await app.listen({ port: config.port, host: '0.0.0.0' });
   await reprocessing.start();
-  stopSchedulers = startSchedulers({ generate, ingestion, reconciliation, logger: app.log });
+  await bootstrapInitialIngestion({ generate, ingestion, now: sourceNow });
+  stopSchedulers = startSchedulers({ generate, ingestion, reconciliation, now: sourceNow, logger: app.log });
+}
+
+async function seedCatalogue(pool: ReturnType<typeof createPool>): Promise<void> {
+  for (const store of STORES) {
+    await pool.query(
+      `insert into stores (id, name) values ($1, $2)
+       on conflict (id) do update set name = excluded.name, active = true, updated_at = now()`,
+      [store.id, store.name],
+    );
+  }
+  for (const product of PRODUCTS) {
+    const category = CATEGORIES.find((entry) => entry.id === product.categoryId);
+    await pool.query(
+      `insert into products (id, name, category) values ($1, $2, $3)
+       on conflict (id) do update set name = excluded.name, category = excluded.category,
+         active = true, updated_at = now()`,
+      [product.id, product.name, category?.name ?? product.categoryId],
+    );
+  }
 }
 
 if (process.argv[1]?.endsWith('/server.js') || process.argv[1]?.endsWith('/server.ts')) {

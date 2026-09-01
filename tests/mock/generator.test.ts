@@ -100,4 +100,31 @@ describe('mock data generator', () => {
     );
     expect(tick.sales.every((sale) => sale.updatedAt === sale.createdAt)).toBe(true);
   });
+
+  it('does not reuse source IDs when a restarted generator repeats its sequence', () => {
+    const beforeRestart = generateTick(
+      'fixed',
+      new Date('2026-09-01T12:34:56Z'),
+      1,
+    );
+    const afterRestart = generateTick(
+      'fixed',
+      new Date('2026-09-02T12:34:56Z'),
+      1,
+    );
+
+    expect(afterRestart.sales[0].id).not.toBe(beforeRestart.sales[0].id);
+    expect(afterRestart.production[0].id).not.toBe(beforeRestart.production[0].id);
+  });
+
+  it('preserves overlapping daily source records and adds a new day when source time advances', () => {
+    const first = generateInitialData('fixed', new Date('2026-09-01T00:00:00Z'), 2);
+    const advanced = generateInitialData('fixed', new Date('2026-09-02T00:00:00Z'), 2);
+    const firstById = new Map(first.sales.map((record) => [record.id, record]));
+    const overlap = advanced.sales.filter((record) => firstById.has(record.id));
+
+    expect(overlap.length).toBeGreaterThan(0);
+    expect(overlap.every((record) => JSON.stringify(record) === JSON.stringify(firstById.get(record.id)))).toBe(true);
+    expect(advanced.sales.some((record) => !firstById.has(record.id))).toBe(true);
+  });
 });

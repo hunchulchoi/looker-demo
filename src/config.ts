@@ -6,6 +6,7 @@ export interface AppConfig {
   mockSeed: string;
   generationIntervalMs: number;
   overlapMinutes: number;
+  mockClockOffsetMs: number;
   adminPasswordHash: string;
 }
 
@@ -15,6 +16,7 @@ const configSchema = z.object({
   MOCK_SEED: z.string().min(1).default('pos-scm-demo'),
   GENERATION_INTERVAL_MS: z.coerce.number().int().positive().default(10_000),
   OVERLAP_MINUTES: z.coerce.number().int().nonnegative().default(10),
+  MOCK_CLOCK_OFFSET_MS: z.coerce.number().int().nonnegative().default(0),
   ADMIN_PASSWORD_HASH: z.string().min(1),
 });
 
@@ -29,6 +31,7 @@ export function loadConfig(
     mockSeed: parsed.MOCK_SEED,
     generationIntervalMs: parsed.GENERATION_INTERVAL_MS,
     overlapMinutes: parsed.OVERLAP_MINUTES,
+    mockClockOffsetMs: parsed.MOCK_CLOCK_OFFSET_MS,
     adminPasswordHash: parsed.ADMIN_PASSWORD_HASH,
   };
 }

@@ -44,6 +44,18 @@ function padded(value: number): string {
   return value.toString().padStart(6, '0');
 }
 
+function dayKey(date: Date): string {
+  return date.toISOString().slice(0, 10).replaceAll('-', '');
+}
+
+function dayOrdinal(date: Date): number {
+  return Math.floor(date.getTime() / (24 * 60 * 60 * 1_000));
+}
+
+function timestampKey(date: Date): string {
+  return date.toISOString().replaceAll(/\D/g, '');
+}
+
 function saleItems(random: Random, product: Product) {
   const quantity = 1 + Math.floor(random() * 3);
   return [{ productId: product.id, quantity, unitPrice: product.unitPrice, amount: quantity * product.unitPrice }];
@@ -115,18 +127,19 @@ function adjustmentKindFor(saleIndex: number): SaleAdjustmentKind | undefined {
 function appendProduction(
   records: SourceRecord<ProductionPayload>[],
   day: Date,
-  dayIndex: number,
   random: Random,
 ): void {
+  const sourceDay = dayKey(day);
+  const ordinal = dayOrdinal(day);
   for (const store of STORES) {
     for (const [categoryIndex, category] of CATEGORIES.entries()) {
-      const product = PRODUCTS[categoryIndex * 5 + ((dayIndex + categoryIndex) % 5)];
+      const product = PRODUCTS[categoryIndex * 5 + ((ordinal + categoryIndex) % 5)];
       const plannedQuantity = 18 + Math.floor(store.weight * 9) + Math.floor(random() * 8);
       const wasteQuantity = Math.floor(random() * 3);
       const actualQuantity = plannedQuantity - wasteQuantity + Math.floor(random() * 3);
       const createdAt = isoAt(day, 4 + categoryIndex, 0);
       records.push({
-        id: `production-${dayIndex}-${store.id}-${category.id}`,
+        id: `production-${sourceDay}-${store.id}-${category.id}`,
         storeId: store.id,
         createdAt,
         updatedAt: addMinutes(createdAt, 30),
@@ -140,21 +153,22 @@ function appendProduction(
 function appendSales(
   data: GeneratedData,
   day: Date,
-  dayIndex: number,
   random: Random,
 ): void {
+  const sourceDay = dayKey(day);
+  const ordinal = dayOrdinal(day);
   let saleIndex = 0;
   for (const [storeIndex, store] of STORES.entries()) {
     const count = 3 + Math.round(store.weight * 2);
     for (let orderIndex = 0; orderIndex < count; orderIndex += 1) {
-      const product = PRODUCTS[(dayIndex * 7 + storeIndex * 3 + orderIndex) % PRODUCTS.length];
+      const product = PRODUCTS[(ordinal * 7 + storeIndex * 3 + orderIndex) % PRODUCTS.length];
       const hour = 8 + ((orderIndex * 3 + storeIndex) % 12);
       const createdAt = isoAt(day, hour, Math.floor(random() * 60));
       const items = saleItems(random, product);
       const grossAmount = items[0].amount;
       const discountAmount = saleIndex % 3 === 0 ? Math.floor(grossAmount * 0.1) : 0;
       const sale = createSale(
-        `sale-${dayIndex}-${storeIndex}-${padded(orderIndex)}`,
+        `sale-${sourceDay}-${storeIndex}-${padded(orderIndex)}`,
         store.id,
         createdAt,
         items,
@@ -187,7 +201,6 @@ function emptyData(): GeneratedData {
 }
 
 export function generateInitialData(seed: string, now: Date, days: number): GeneratedData {
-  const random = createRandom(seed);
   const data = emptyData();
   const start = new Date(now);
   start.setUTCDate(start.getUTCDate() - days);
@@ -196,8 +209,9 @@ export function generateInitialData(seed: string, now: Date, days: number): Gene
   for (let dayIndex = 0; dayIndex < days; dayIndex += 1) {
     const day = new Date(start);
     day.setUTCDate(day.getUTCDate() + dayIndex);
-    appendProduction(data.production, day, dayIndex, random);
-    appendSales(data, day, dayIndex, random);
+    const random = createRandom(`${seed}:${dayKey(day)}`);
+    appendProduction(data.production, day, random);
+    appendSales(data, day, random);
   }
   return data;
 }
@@ -208,8 +222,9 @@ export function generateTick(seed: string, now: Date, sequence: number): Generat
   const store = STORES[sequence % STORES.length];
   const product = PRODUCTS[Math.floor(random() * PRODUCTS.length)];
   const createdAt = now.toISOString();
+  const sourceId = `${timestampKey(now)}-${padded(sequence)}`;
   const sale = createSale(
-    `tick-sale-${padded(sequence)}`,
+    `tick-sale-${sourceId}`,
     store.id,
     createdAt,
     saleItems(random, product),
@@ -217,7 +232,7 @@ export function generateTick(seed: string, now: Date, sequence: number): Generat
   );
   data.sales.push(sale);
   data.production.push({
-    id: `tick-production-${padded(sequence)}`,
+    id: `tick-production-${sourceId}`,
     storeId: store.id,
     createdAt,
     updatedAt: createdAt,

@@ -22,7 +22,24 @@ describe('loadConfig', () => {
       mockSeed: 'pos-scm-demo',
       generationIntervalMs: 10_000,
       overlapMinutes: 10,
+      mockClockOffsetMs: 0,
       adminPasswordHash: 'hashed-admin-password',
     });
+  });
+
+  it('accepts a non-negative mock clock offset for restart recovery drills', () => {
+    expect(
+      loadConfig({
+        DATABASE_URL: 'postgres://demo',
+        ADMIN_PASSWORD_HASH: 'hashed-admin-password',
+        MOCK_CLOCK_OFFSET_MS: '86400000',
+      }),
+    ).toMatchObject({ mockClockOffsetMs: 86_400_000 });
+
+    expect(() => loadConfig({
+      DATABASE_URL: 'postgres://demo',
+      ADMIN_PASSWORD_HASH: 'hashed-admin-password',
+      MOCK_CLOCK_OFFSET_MS: '-1',
+    })).toThrow(/MOCK_CLOCK_OFFSET_MS/);
   });
 });
