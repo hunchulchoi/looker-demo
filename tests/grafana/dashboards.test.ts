@@ -61,6 +61,7 @@ async function loadDashboards(): Promise<Array<{ file: string; dashboard: Dashbo
 
 describe('Grafana provisioning', () => {
   it('configures the PostgreSQL datasource as the Grafana read-only account', async () => {
+    const compose = await readFile(join(process.cwd(), 'docker-compose.yml'), 'utf8');
     const datasource = await readFile(join(process.cwd(), 'grafana/provisioning/datasources.yml'), 'utf8');
     const dashboards = await readFile(join(process.cwd(), 'grafana/provisioning/dashboards.yml'), 'utf8');
     const grafanaConfig = await readFile(join(process.cwd(), 'grafana/grafana.ini'), 'utf8');
@@ -73,7 +74,9 @@ describe('Grafana provisioning', () => {
     expect(dashboards).toContain('/var/lib/grafana/dashboards');
     expect(dashboards).toMatch(/updateIntervalSeconds:\s*10/);
     expect(grafanaConfig).toMatch(/default_timezone\s*=\s*Asia\/Seoul/);
+    expect(grafanaConfig).toMatch(/default_language\s*=\s*ko-KR/);
     expect(grafanaConfig).toMatch(/min_refresh_interval\s*=\s*10s/);
+    expect(compose).toMatch(/image:\s*grafana\/grafana:13\.2\.0/);
   });
 
   it('revokes base-table access and grants only restricted dashboard views', async () => {

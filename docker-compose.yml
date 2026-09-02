@@ -51,7 +51,7 @@ services:
       - "${APP_HOST_BIND:-127.0.0.1}:${APP_HOST_PORT:-3000}:3000"
 
   grafana:
-    image: grafana/grafana:12.1.0
+    image: grafana/grafana:13.2.0
     restart: unless-stopped
     depends_on:
       postgres:

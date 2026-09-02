@@ -28,7 +28,7 @@
 | --- | --- | --- | --- |
 | Node.js | `node:22-bookworm-slim` | MIT(Node.js), 이미지 내 Debian 패키지별 라이선스 | <https://github.com/nodejs/node/blob/main/LICENSE> |
 | PostgreSQL | `postgres:16-bookworm` | PostgreSQL License, 이미지 내 Debian 패키지별 라이선스 | <https://www.postgresql.org/about/licence/> |
-| Grafana OSS | `grafana/grafana:12.1.0` | AGPL-3.0 | <https://github.com/grafana/grafana/blob/main/LICENSE> |
+| Grafana OSS | `grafana/grafana:13.2.0` | AGPL-3.0 | <https://github.com/grafana/grafana/blob/main/LICENSE> |
 
 Grafana를 수정하거나 네트워크로 제공·재배포할 때의 AGPL-3.0 의무, Docker 이미지 내 패키지 고지, 상표 조건은 배포 형태별로 검토해야 합니다. 본 저장소는 Grafana 소스를 수정하지 않고 프로비저닝 설정과 대시보드 JSON을 제공합니다.
 
