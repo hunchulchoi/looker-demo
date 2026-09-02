@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 
 import { MockHttpSourceAdapter } from './adapters/mock-http-source.js';
 import { registerAdminRoutes, type AdminRouteOptions } from './admin/routes.js';
+import { ExcelExportService } from './admin/excel-export.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db/pool.js';
 import { IngestionRepository, type IngestionRunResult } from './db/repositories.js';
@@ -236,6 +237,7 @@ async function start(): Promise<void> {
       secureCookies: process.env.ADMIN_SECURE_COOKIES === undefined
         ? process.env.NODE_ENV === 'production'
         : process.env.ADMIN_SECURE_COOKIES !== 'false',
+      excelExporter: new ExcelExportService(pool),
     },
   });
   removeSignalHandlers = installGracefulShutdown(app);

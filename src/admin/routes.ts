@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 
-import { STORES } from '../mock/catalog.js';
+import { CATEGORIES, STORES } from '../mock/catalog.js';
 import {
   ReprocessingConflictError,
   ReprocessingNotFoundError,
@@ -14,6 +14,11 @@ import {
 } from '../reprocessing/service.js';
 import { AdminAuth, AdminLoginLimiter } from './auth.js';
 import { parseAdminDateTime } from './datetime.js';
+import {
+  type ExcelExportFilters,
+  type ExcelExportResult,
+  ExcelExportTooLargeError,
+} from './excel-export.js';
 
 export interface AdminRouteOptions {
   service: ReprocessingService;
@@ -22,6 +27,7 @@ export interface AdminRouteOptions {
   runInBackground?: boolean;
   secureCookies?: boolean;
   loginLimiter?: AdminLoginLimiter;
+  excelExporter?: { generate(filters: ExcelExportFilters): Promise<ExcelExportResult> };
 }
 
 type AuthenticatedRequest = FastifyRequest & { adminActor?: string };
@@ -35,6 +41,13 @@ const createBody = z.object({
   storeId: z.enum(['all', ...STORES.map((store) => store.id)] as [string, ...string[]]).optional(),
 }).strict();
 const jobParams = z.object({ id: z.coerce.number().int().positive() });
+const exportQuery = z.object({
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  type: z.enum(['all', 'overview', 'sales', 'production', 'discounts']).default('all'),
+  storeId: z.enum(STORES.map((store) => store.id) as [string, ...string[]]).optional(),
+  category: z.enum(CATEGORIES.map((category) => category.name) as [string, ...string[]]).optional(),
+}).strict();
 
 export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOptions): void {
   const html = readFileSync(join(publicDirectory, 'index.html'), 'utf8');
@@ -106,6 +119,56 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
     }
     request.adminActor = actor;
   };
+
+  app.get('/admin/api/export.xlsx', { preHandler: requireAdmin }, async (request: AuthenticatedRequest, reply) => {
+    const parsed = exportQuery.safeParse(request.query);
+    if (!parsed.success || !validExportRange(parsed.data?.from, parsed.data?.to, options.clock?.() ?? new Date())) {
+      await auditExportAttempt(
+        options.service,
+        request,
+        parsed.success ? parsed.data : safeExportAuditFilters(request.query),
+        'REJECTED',
+        'INVALID_EXPORT_REQUEST',
+      );
+      return reply.code(400).send({
+        code: 'INVALID_EXPORT_REQUEST',
+        message: '조회 기간은 올바른 날짜로 최대 366일까지 선택해 주세요.',
+      });
+    }
+    if (!options.excelExporter) {
+      await auditExportAttempt(options.service, request, parsed.data, 'REJECTED', 'EXPORT_UNAVAILABLE');
+      return reply.code(503).send({ code: 'EXPORT_UNAVAILABLE', message: 'Excel 다운로드 기능을 사용할 수 없습니다.' });
+    }
+    const filters: ExcelExportFilters = parsed.data;
+    try {
+      const result = await options.excelExporter.generate(filters);
+      const fromUtc = new Date(`${filters.from}T00:00:00+09:00`).toISOString();
+      const toUtc = new Date(`${filters.to}T23:59:59.999+09:00`).toISOString();
+      await options.service.auditAttempt({
+        actor: request.adminActor!, action: 'ANALYTICS_EXPORT', from: fromUtc, to: toUtc,
+        storeId: filters.storeId, requestIp: request.ip, result: 'ACCEPTED',
+        details: { type: filters.type, category: filters.category ?? null, rowCounts: result.rowCounts },
+      });
+      const utf8Filename = encodeURIComponent(`pos-scm-분석-${filters.from}_${filters.to}.xlsx`);
+      return reply
+        .header('Cache-Control', 'no-store, private')
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Disposition', `attachment; filename="pos-scm-analysis-${filters.from}_${filters.to}.xlsx"; filename*=UTF-8''${utf8Filename}`)
+        .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        .send(result.buffer);
+    } catch (error) {
+      if (error instanceof ExcelExportTooLargeError) {
+        await auditExportAttempt(options.service, request, filters, 'REJECTED', error.code);
+        return reply.code(413).send({
+          code: error.code,
+          message: `${error.sheetName} 데이터가 ${error.maxRows.toLocaleString('ko-KR')}행을 초과했습니다. 기간이나 필터를 줄여 주세요.`,
+        });
+      }
+      await auditExportAttempt(options.service, request, filters, 'FAILED', 'EXPORT_FAILED');
+      request.log.error({ event: 'analytics_export_failed', errorType: error instanceof Error ? error.name : 'UnknownError' });
+      return reply.code(500).send({ code: 'EXPORT_FAILED', message: 'Excel 파일 생성에 실패했습니다.' });
+    }
+  });
 
   app.post('/admin/api/reprocessing', { preHandler: requireAdmin }, async (request: AuthenticatedRequest, reply) => {
     const parsed = createBody.safeParse(request.body);
@@ -205,6 +268,57 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
       return sendServiceError(reply, error);
     }
   });
+}
+
+async function auditExportAttempt(
+  service: ReprocessingService,
+  request: AuthenticatedRequest,
+  filters: Partial<ExcelExportFilters> | undefined,
+  result: 'REJECTED' | 'FAILED',
+  code: string,
+): Promise<void> {
+  const from = exportAuditTimestamp(filters?.from, false);
+  const to = exportAuditTimestamp(filters?.to, true);
+  await service.auditAttempt({
+    actor: request.adminActor!, action: 'ANALYTICS_EXPORT', from, to,
+    storeId: filters?.storeId, requestIp: request.ip, result,
+    details: { code, type: filters?.type ?? null, category: filters?.category ?? null },
+  });
+}
+
+function exportAuditTimestamp(value: unknown, endOfDay: boolean): string | undefined {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+  const parsed = new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00'}+09:00`);
+  if (Number.isNaN(parsed.getTime())) return undefined;
+  if (parsed.toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }) !== value) return undefined;
+  return parsed.toISOString();
+}
+
+function safeExportAuditFilters(query: unknown): Partial<ExcelExportFilters> {
+  if (!query || typeof query !== 'object') return {};
+  const raw = query as Record<string, unknown>;
+  const filters: Partial<ExcelExportFilters> = {};
+  if (exportAuditTimestamp(raw.from, false)) filters.from = raw.from as string;
+  if (exportAuditTimestamp(raw.to, true)) filters.to = raw.to as string;
+  if (['all', 'overview', 'sales', 'production', 'discounts'].includes(String(raw.type))) {
+    filters.type = raw.type as ExcelExportFilters['type'];
+  }
+  if (STORES.some(({ id }) => id === raw.storeId)) filters.storeId = raw.storeId as string;
+  if (CATEGORIES.some(({ name }) => name === raw.category)) filters.category = raw.category as string;
+  return filters;
+}
+
+function validExportRange(from: string | undefined, to: string | undefined, now: Date): boolean {
+  if (!from || !to) return false;
+  const start = new Date(`${from}T00:00:00+09:00`);
+  const end = new Date(`${to}T00:00:00+09:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return false;
+  if (start.toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }) !== from) return false;
+  if (end.toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }) !== to) return false;
+  const today = now.toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
+  if (to > today) return false;
+  const durationDays = (end.getTime() - start.getTime()) / (24 * 60 * 60 * 1_000);
+  return durationDays >= 0 && durationDays <= 365;
 }
 
 async function auditCreateRejection(

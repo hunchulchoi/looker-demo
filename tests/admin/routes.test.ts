@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import ExcelJS from 'exceljs';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { Pool } from 'pg';
 
 import { AdminLoginLimiter, hashAdminPassword } from '../../src/admin/auth.js';
+import { ExcelExportService } from '../../src/admin/excel-export.js';
 import { registerAdminRoutes } from '../../src/admin/routes.js';
 import { runMigrations } from '../../src/db/migrate.js';
 import type { IngestionResult } from '../../src/ingestion/service.js';
@@ -15,6 +17,7 @@ const describeWithDatabase = databaseUrl ? describe : describe.skip;
 describeWithDatabase('admin reprocessing routes', () => {
   let pool: Pool;
   let app: FastifyInstance;
+  let exportRequests: Array<Record<string, unknown>>;
 
   beforeAll(async () => {
     pool = new Pool({ connectionString: databaseUrl! });
@@ -28,6 +31,7 @@ describeWithDatabase('admin reprocessing routes', () => {
         ingestion_runs, ingestion_failures, quarantined_records restart identity cascade
     `);
     app = Fastify();
+    exportRequests = [];
     const service = new ReprocessingService({
       pool,
       sourceSystem: 'mock',
@@ -39,6 +43,15 @@ describeWithDatabase('admin reprocessing routes', () => {
       clock: () => new Date('2026-09-01T12:00:00.000Z'),
       runInBackground: false,
       secureCookies: false,
+      excelExporter: {
+        generate: async (filters) => {
+          exportRequests.push(filters);
+          return {
+            buffer: Buffer.from('xlsx-test'),
+            rowCounts: { overview: 1, sales: 2, production: 3, discounts: 4 },
+          };
+        },
+      },
     });
   });
 
@@ -58,6 +71,8 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(response.headers['x-content-type-options']).toBe('nosniff');
     expect(response.body).toContain('POS·SCM 파이프라인 관리자 로그인');
     expect(response.body).toContain('재수집 작업 등록');
+    expect(response.body).toContain('분석 데이터 Excel 다운로드');
+    expect(response.body).toContain('excel-export-form');
     expect(response.body).toContain('history-previous');
     expect(response.body).toContain('history-next');
     expect(response.body).toContain('재수집 작업 관리');
@@ -69,6 +84,8 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(script.body).toContain('data.activeJobs');
     expect(script.body).toContain("'&offset='");
     expect(script.body).toContain("'&status=' + encodeURIComponent(activeFilter)");
+    expect(script.body).toContain("fetch('/admin/api/export.xlsx?'");
+    expect(script.body).toContain('Excel 생성 중…');
     expect(stylesheet.body).not.toContain('@keyframes progress-slide');
     expect(stylesheet.body).not.toContain('Pretendard');
   });
@@ -145,6 +162,115 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(response.headers['set-cookie']).toEqual(expect.stringContaining('HttpOnly'));
     expect(response.headers['set-cookie']).toEqual(expect.stringContaining('SameSite=Strict'));
     expect(response.headers['set-cookie']).toEqual(expect.stringContaining('Path=/admin'));
+  });
+
+  it('downloads an authenticated Excel workbook with strict validated filters and safe headers', async () => {
+    const cookie = cookieFrom(await login());
+    const unauthenticated = await app.inject({
+      method: 'GET', url: '/admin/api/export.xlsx?from=2026-08-01&to=2026-08-31&type=all',
+    });
+    const response = await app.inject({
+      method: 'GET',
+      url: '/admin/api/export.xlsx?from=2026-08-01&to=2026-08-31&type=all&storeId=store-gangnam&category=%EC%BB%A4%ED%94%BC',
+      headers: { cookie },
+    });
+
+    expect(unauthenticated.statusCode).toBe(401);
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toContain('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    expect(response.headers['content-disposition']).toContain("filename*=UTF-8''pos-scm-%EB%B6%84%EC%84%9D-2026-08-01_2026-08-31.xlsx");
+    expect(response.headers['cache-control']).toBe('no-store, private');
+    expect(response.headers['x-content-type-options']).toBe('nosniff');
+    expect(response.rawPayload).toEqual(Buffer.from('xlsx-test'));
+    expect(exportRequests).toEqual([{
+      from: '2026-08-01', to: '2026-08-31', type: 'all', storeId: 'store-gangnam', category: '커피',
+    }]);
+    const audits = await pool.query(`select action, result, details from audit_logs order by id`);
+    expect(audits.rows).toEqual([expect.objectContaining({
+      action: 'ANALYTICS_EXPORT', result: 'ACCEPTED',
+      details: expect.objectContaining({ type: 'all', category: '커피' }),
+    })]);
+  });
+
+  it('exports actual analytics views using KST day, store, and category filters', async () => {
+    await pool.query(`
+      insert into stores (id, name) values ('store-gangnam', '강남점'), ('store-hongdae', '홍대점')
+      on conflict (id) do update set name = excluded.name;
+      insert into products (id, name, category) values ('coffee-1', '필터 커피', '커피'), ('meal-1', '제외 식사', '식사')
+      on conflict (id) do update set name = excluded.name, category = excluded.category;
+      insert into sales (source_system, source_record_id, store_id, product_id, occurred_at, status, quantity,
+        gross_amount, discount_amount, net_amount, payload, source_updated_at)
+      values
+        ('excel-test', 'sale-in', 'store-gangnam', 'coffee-1', '2026-08-01T15:10:00Z', 'completed', 2,
+          10000, 1000, 9000, '{"paymentMethod":"카드"}', '2026-08-01T15:10:00Z'),
+        ('excel-test', 'sale-out', 'store-hongdae', 'meal-1', '2026-08-01T15:10:00Z', 'completed', 1,
+          5000, 0, 5000, '{"paymentMethod":"현금"}', '2026-08-01T15:10:00Z');
+      insert into production (source_system, source_record_id, store_id, product_id, occurred_at, status,
+        planned_quantity, produced_quantity, waste_quantity, defective_quantity, payload, source_updated_at)
+      values ('excel-test', 'production-in', 'store-gangnam', 'coffee-1', '2026-08-01T15:20:00Z', 'completed',
+        10, 9, 1, 0, '{"wasteReason":"파손","unitCost":1000}', '2026-08-01T15:20:00Z');
+      insert into discounts (source_system, source_record_id, sale_source_record_id, store_id, product_id,
+        occurred_at, status, discount_type, discount_amount, payload, source_updated_at)
+      values ('excel-test', 'discount-in', 'sale-in', 'store-gangnam', 'coffee-1', '2026-08-01T15:10:00Z',
+        'active', '쿠폰', 1000, '{}', '2026-08-01T15:10:00Z');
+    `);
+    const exporter = new ExcelExportService(pool);
+
+    const result = await exporter.generate({
+      from: '2026-08-02', to: '2026-08-02', type: 'all', storeId: 'store-gangnam', category: '커피',
+    });
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(result.buffer);
+
+    expect(result.rowCounts).toEqual({ overview: 1, sales: 1, production: 1, discounts: 1 });
+    expect(workbook.getWorksheet('매출')?.getCell('A2').value).toBe('2026-08-02');
+    expect(workbook.getWorksheet('매출')?.getCell('B2').value).toBe('강남점');
+    expect(workbook.getWorksheet('매출')?.getCell('C2').value).toBe('필터 커피');
+    expect(workbook.getWorksheet('생산')?.getCell('E2').value).toBe('파손');
+    expect(workbook.getWorksheet('할인')?.getCell('E2').value).toBe('쿠폰');
+  });
+
+  it.each([
+    'from=not-a-date&to=2026-08-01&type=all',
+    'from=2026-02-31&to=2026-03-02&type=all',
+    'from=2026-08-02&to=2026-08-01&type=all',
+    'from=2025-01-01&to=2026-08-01&type=all',
+    'from=2026-09-01&to=2026-09-02&type=all',
+    'from=2026-08-01&to=2026-08-02&type=all&storeId=store-unknown',
+    'from=2026-08-01&to=2026-08-02&type=all&category=%3DCMD',
+    'from=2026-08-01&to=2026-08-02&type=all&unexpected=true',
+  ])('rejects invalid Excel export query: %s', async (query) => {
+    const response = await app.inject({
+      method: 'GET', url: `/admin/api/export.xlsx?${query}`, headers: { cookie: cookieFrom(await login()) },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ code: 'INVALID_EXPORT_REQUEST' });
+    expect(exportRequests).toHaveLength(0);
+    const audit = await pool.query(`
+      select action, result, target_from, target_to, store_id,
+        details ->> 'code' as code, details ->> 'type' as type, details ->> 'category' as category
+      from audit_logs
+    `);
+    expect(audit.rows).toEqual([expect.objectContaining({
+      action: 'ANALYTICS_EXPORT', result: 'REJECTED', code: 'INVALID_EXPORT_REQUEST',
+    })]);
+    if (query.startsWith('from=2026-08-01&to=2026-08-02')) {
+      expect(audit.rows[0]).toMatchObject({
+        target_from: new Date('2026-07-31T15:00:00.000Z'),
+        target_to: new Date('2026-08-02T14:59:59.999Z'),
+        type: 'all',
+      });
+    }
+    if (query.startsWith('from=2026-02-31')) {
+      expect(audit.rows[0]).toMatchObject({
+        target_from: null,
+        target_to: new Date('2026-03-02T14:59:59.999Z'),
+        type: 'all',
+      });
+    }
+    if (query.includes('storeId=store-unknown')) expect(audit.rows[0].store_id).toBeNull();
+    if (query.includes('category=%3DCMD')) expect(audit.rows[0].category).toBeNull();
   });
 
   it('rate limits repeated login attempts with a deterministic Retry-After', async () => {

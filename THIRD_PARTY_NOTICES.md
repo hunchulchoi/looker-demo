@@ -6,6 +6,7 @@
 
 | 패키지 | lockfile 버전 | 용도 | 라이선스 | 프로젝 |
 | --- | ---: | --- | --- | --- |
+| exceljs | 4.4.0 | Excel(.xlsx) 보고서 생성 | MIT | <https://github.com/exceljs/exceljs> |
 | fastify | 5.12.1 | HTTP 서버 | MIT | <https://fastify.dev/> |
 | pg | 8.23.0 | PostgreSQL 클라이언트 | MIT | <https://github.com/brianc/node-postgres> |
 | zod | 4.5.4 | 스키마 검증 | MIT | <https://zod.dev/> |

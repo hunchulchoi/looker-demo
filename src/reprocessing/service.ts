@@ -173,7 +173,7 @@ export class ReprocessingService {
 
   async auditAttempt(input: {
     actor: string;
-    action: 'REPROCESSING_CREATE' | 'REPROCESSING_CANCEL' | 'REPROCESSING_RETRY';
+    action: 'REPROCESSING_CREATE' | 'REPROCESSING_CANCEL' | 'REPROCESSING_RETRY' | 'ANALYTICS_EXPORT';
     from?: string;
     to?: string;
     storeId?: string;

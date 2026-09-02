@@ -28,6 +28,7 @@
 | R-18 | PostgreSQL·Grafana 상태 백업·복구와 관리자 credential 재설정 검증 | `scripts/backup.sh`, `scripts/restore.sh`, `scripts/grafana-backup.sh`, `scripts/grafana-restore.sh`, `scripts/grafana-reset-admin.sh` | `bash -n scripts/*.sh tests/*.sh`; `bash tests/smoke.sh` |
 | R-19 | 요구사항, 비개발자, 저장·보고, 일정·TCO, 라이선스 납품 | `README.md`, `docs/non-developer-guide.md`, `docs/storage-reporting-strategy.md`, `docs/project-timeline-and-tco.md`, `THIRD_PARTY_NOTICES.md` | `bash tests/docs-smoke.sh` |
 | R-20 | 전체 소스와 재현 가능한 구성 인계 | `package-lock.json`, `Dockerfile`, `docker-compose.yml` | `npm ci`; `npm run build`; `bash tests/live-pg.sh`; `bash tests/smoke.sh`; `git diff --check` |
+| R-21 | 인증된 관리자가 기간·지점·카테고리별 대시보드 집계 데이터를 Excel로 다운로드 | `src/admin/excel-export.ts`, `src/admin/routes.ts#/admin/api/export.xlsx`, `src/admin/public/index.html#excel-export-form` | `npm test -- tests/admin/excel-export.test.ts`; `bash tests/live-pg.sh tests/admin/routes.test.ts` |
 
 ## 3. 인수 판정
 
@@ -48,7 +49,7 @@ git diff --check
 
 | 구분 | 내용 |
 | --- | --- |
-| 포함 | Mock API/생성기, PostgreSQL 원본·정규화·운영 스키마, 수집·재시도·대사·재수집, 단일 관리자 콘솔, Grafana OSS 5개 대시보드, Docker, 백업·복구, 테스트·문서 |
+| 포함 | Mock API/생성기, PostgreSQL 원본·정규화·운영 스키마, 수집·재시도·대사·재수집, 관리자 인증 기반 수동 Excel 집계 다운로드, 단일 관리자 콘솔, Grafana OSS 5개 대시보드, Docker, 백업·복구, 테스트·문서 |
 | 승인된 MVP 제약 | 기본 로그인 1개 역할, 로컬은 HTTP/비보안 쿠키 허용, 외부 알림 없음, 단일 PostgreSQL/Grafana 인스턴스 |
 | 제외 | 실제 공급사 계약·API 구현, 실데이터 이전, 도메인/TLS/리버스 프록시, 개인정보 영향평가, 정기 PDF 발송, 24x7 운영 인력 |
 | 후속 확장 | RBAC, Google Workspace SSO, 비상 CSV 업로드, 정기 HTML/PDF 보고서, 외부 알림, HA/DR, 파티셔닝·분석 전용 저장소 |

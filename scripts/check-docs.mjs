@@ -32,7 +32,7 @@ validateRecoveryDatabasePersistence(readFileSync('docs/operations.md', 'utf8'));
 validateRolePasswordRotation(readFileSync('docs/operations.md', 'utf8'));
 
 console.log(`PASS: ${requiredDocuments.length} required delivery documents exist and local links resolve`);
-console.log('PASS: R-01..R-20 each map concrete implementation paths and exact verification commands');
+console.log('PASS: R-01..R-21 each map concrete implementation paths and exact verification commands');
 console.log('PASS: scope, handoff, DR, estimate, and direct-license topics are documented');
 console.log('PASS: vendor cutover gates Mock catalogue absence and approved master-data joins before approval, with rollback evidence before Mock restart');
 console.log('PASS: recovery database persistence and ordered application/reader role rotation are executable');
@@ -74,7 +74,7 @@ function markdownAnchors(markdown) {
 function checkTraceability() {
   const requirements = readFileSync('docs/requirements.md', 'utf8');
   const rows = requirements.split('\n').filter((line) => /^\| R-\d{2} \|/.test(line));
-  const expected = Array.from({ length: 20 }, (_, index) => `R-${String(index + 1).padStart(2, '0')}`);
+  const expected = Array.from({ length: 21 }, (_, index) => `R-${String(index + 1).padStart(2, '0')}`);
   const actual = rows.map((row) => row.split('|')[1].trim());
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
     fail(`requirements traceability IDs differ: ${actual.join(', ')}`);

@@ -94,6 +94,64 @@
         </form>
       </section>
 
+      <section class="section-heading compact" aria-labelledby="export-title">
+        <div>
+          <p class="eyebrow">ANALYTICS EXPORT</p>
+          <h2 id="export-title">분석 데이터 다운로드</h2>
+          <p>선택한 기간·지점·카테고리의 대시보드 집계 데이터를 Excel(.xlsx) 파일로 저장합니다.</p>
+        </div>
+        <span class="export-badge">최대 366일 · 시트당 50,000행</span>
+      </section>
+
+      <section class="panel control-panel export-panel">
+        <form id="excel-export-form" class="export-grid" novalidate>
+          <div class="field">
+            <label for="export-type">다운로드 데이터</label>
+            <select id="export-type" name="type">
+              <option value="all">전체 (요약·매출·생산·할인)</option>
+              <option value="overview">통합 요약</option>
+              <option value="sales">매출</option>
+              <option value="production">생산</option>
+              <option value="discounts">할인</option>
+            </select>
+          </div>
+          <div class="date-fields">
+            <div class="field">
+              <label for="export-from">기간 시작 (KST)</label>
+              <input id="export-from" name="from" type="date" required>
+            </div>
+            <span class="date-divider" aria-hidden="true">→</span>
+            <div class="field">
+              <label for="export-to">기간 종료 (KST)</label>
+              <input id="export-to" name="to" type="date" required>
+            </div>
+          </div>
+          <div class="field">
+            <label for="export-store">지점</label>
+            <select id="export-store" name="storeId">
+              <option value="">전 지점</option>
+              <option value="store-gangnam">강남점</option>
+              <option value="store-hongdae">홍대점</option>
+              <option value="store-jamsil">잠실점</option>
+              <option value="store-yeouido">여의도점</option>
+              <option value="store-seongsu">성수점</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="export-category">카테고리</label>
+            <select id="export-category" name="category">
+              <option value="">전체 카테고리</option>
+              <option value="커피">커피</option>
+              <option value="음료">음료</option>
+              <option value="베이커리">베이커리</option>
+              <option value="식사">식사</option>
+            </select>
+          </div>
+          <button id="excel-export-button" class="button button-primary export-button" type="submit">분석 데이터 Excel 다운로드</button>
+          <p id="excel-export-error" class="field-error form-error" role="alert" hidden></p>
+        </form>
+      </section>
+
       <section aria-labelledby="active-title">
         <div class="section-heading compact">
           <div>

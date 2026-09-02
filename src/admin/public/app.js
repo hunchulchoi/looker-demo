@@ -20,6 +20,8 @@
   var loginError = document.getElementById('login-error');
   var reprocessingForm = document.getElementById('reprocessing-form');
   var formError = document.getElementById('form-error');
+  var excelExportForm = document.getElementById('excel-export-form');
+  var excelExportError = document.getElementById('excel-export-error');
   var activeJobs = document.getElementById('active-jobs');
   var historyBody = document.getElementById('history-body');
   var historyLoading = document.getElementById('history-loading');
@@ -59,6 +61,7 @@
   function bindEvents() {
     loginForm.addEventListener('submit', handleLogin);
     reprocessingForm.addEventListener('submit', prepareReprocessing);
+    excelExportForm.addEventListener('submit', downloadExcel);
     document.getElementById('logout-button').addEventListener('click', logout);
     document.getElementById('status-filters').addEventListener('click', changeFilter);
     historyPrevious.addEventListener('click', function () {
@@ -188,6 +191,67 @@
     } catch (error) {
       showToast(error.message || '재수집 작업을 등록하지 못했습니다.', true);
       button.disabled = false;
+    }
+  }
+
+  async function downloadExcel(event) {
+    event.preventDefault();
+    hideError(excelExportError);
+    var from = document.getElementById('export-from').value;
+    var to = document.getElementById('export-to').value;
+    var fromDate = new Date(from + 'T00:00:00+09:00');
+    var toDate = new Date(to + 'T00:00:00+09:00');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)
+      || Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+      return showError(excelExportError, '유효한 시작·종료 날짜를 입력해 주세요.');
+    }
+    if (fromDate > toDate) return showError(excelExportError, '기간 시작일은 종료일보다 늦을 수 없습니다.');
+    if ((toDate.getTime() - fromDate.getTime()) / DAY_MS > 365) {
+      return showError(excelExportError, '한 번에 최대 366일까지 다운로드할 수 있습니다.');
+    }
+    if (to > kstDate(new Date())) return showError(excelExportError, '종료일은 오늘보다 미래일 수 없습니다.');
+
+    var params = new URLSearchParams({
+      from: from,
+      to: to,
+      type: document.getElementById('export-type').value
+    });
+    var store = document.getElementById('export-store').value;
+    var category = document.getElementById('export-category').value;
+    if (store) params.set('storeId', store);
+    if (category) params.set('category', category);
+    var button = document.getElementById('excel-export-button');
+    var originalLabel = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Excel 생성 중…';
+    try {
+      var response = await fetch('/admin/api/export.xlsx?' + params.toString(), { credentials: 'same-origin' });
+      if (!response.ok) {
+        var errorData = await response.json().catch(function () { return {}; });
+        var error = new Error(errorData.message || 'Excel 파일을 생성하지 못했습니다.');
+        error.status = response.status;
+        throw error;
+      }
+      var blob = await response.blob();
+      var url = URL.createObjectURL(blob);
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = 'pos-scm-분석-' + from + '_' + to + '.xlsx';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      showToast('선택한 분석 데이터를 Excel 파일로 저장했습니다.');
+    } catch (error) {
+      if (error.status === 401) {
+        stopPolling();
+        consoleView.hidden = true;
+        loginView.hidden = false;
+      }
+      showError(excelExportError, error.message || 'Excel 파일을 생성하지 못했습니다.');
+    } finally {
+      button.disabled = false;
+      button.textContent = originalLabel;
     }
   }
 
@@ -586,6 +650,8 @@
     var yesterday = new Date(now.getTime() - DAY_MS);
     document.getElementById('date-to').value = kstDateTimeLocal(now);
     document.getElementById('date-from').value = kstDateTimeLocal(yesterday);
+    document.getElementById('export-to').value = kstDate(now);
+    document.getElementById('export-from').value = kstDate(new Date(now.getTime() - 29 * DAY_MS));
   }
 
   function parseKstDateTimeLocal(value) {
@@ -597,6 +663,10 @@
 
   function kstDateTimeLocal(date) {
     return new Date(date.getTime() + KST_OFFSET_MS).toISOString().slice(0, 16);
+  }
+
+  function kstDate(date) {
+    return new Date(date.getTime() + KST_OFFSET_MS).toISOString().slice(0, 10);
   }
 
   function formatKst(value) {

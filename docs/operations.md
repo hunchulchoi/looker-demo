@@ -86,6 +86,22 @@ rm -f "$COOKIE_JAR"
 
 실제 비밀번호를 명령 이력에 남기지 말고, 운영 자동화에서는 secret store에서 body를 주입한다. `/tmp` cookie file은 사용 후 삭제한다. 위 예시의 `JOB_ID`는 목록/생성 응답의 숫자 ID로 바꾼다.
 
+### 분석 데이터 Excel 다운로드
+
+1. `/admin`의 **분석 데이터 다운로드**에서 데이터 종류, KST 시작·종료일, 지점, 카테고리를 선택한다.
+2. **분석 데이터 Excel 다운로드**를 누르면 전체 선택 시 `요약/매출/생산/할인` 4개 시트를, 개별 선택 시 해당 시트만 받는다.
+3. 파일은 Grafana와 동일한 집계 뷰만 포함한다. 원본 payload, 격리 원문, 인증정보는 포함하지 않는다.
+
+서버는 최대 366일과 시트당 50,000행을 강제한다. HTTP `413 EXPORT_TOO_LARGE`가 나오면 기간을 줄이거나 지점·카테고리를 좁힌다. `400 INVALID_EXPORT_REQUEST`는 날짜 역전·미래 종료일·허용되지 않은 필터를 확인한다. 성공·거부·실패 요청은 `audit_logs.action = 'ANALYTICS_EXPORT'`로 기록되며 파일 내용은 감사 로그에 남기지 않는다.
+
+로그인 curl에서 만든 cookie jar를 그대로 사용한 수동 확인 예시:
+
+```bash
+curl --fail --silent --show-error -b "$COOKIE_JAR" \
+  -o pos-scm-analysis.xlsx \
+  'http://localhost:3000/admin/api/export.xlsx?from=2026-08-01&to=2026-08-31&type=all&storeId=store-gangnam&category=%EC%BB%A4%ED%94%BC'
+```
+
 ## 4. 백업
 
 ```bash
