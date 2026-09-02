@@ -76,6 +76,7 @@ describe('Grafana provisioning', () => {
     expect(grafanaConfig).toMatch(/default_timezone\s*=\s*Asia\/Seoul/);
     expect(grafanaConfig).toMatch(/default_language\s*=\s*ko-KR/);
     expect(grafanaConfig).toMatch(/min_refresh_interval\s*=\s*10s/);
+    expect(grafanaConfig).toMatch(/default_home_dashboard_path\s*=\s*\/var\/lib\/grafana\/dashboards\/overview\.json/);
     expect(compose).toMatch(/image:\s*grafana\/grafana:13\.2\.0/);
   });
 
