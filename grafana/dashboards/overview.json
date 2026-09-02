@@ -10,7 +10,7 @@
     {
       "id": 1, "type": "stat", "title": "선택 기간 누적 순매출액", "description": "선택 기간과 필터의 할인·환불 반영 순매출", "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
       "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" },
-      "fieldConfig": { "defaults": { "unit": "currencyKRW", "decimals": 0, "color": { "mode": "fixedColor", "fixedColor": "green" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } }, "overrides": [] },
+      "fieldConfig": { "defaults": { "unit": "currencyKRW", "decimals": 0, "color": { "mode": "fixed", "fixedColor": "green" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] } }, "overrides": [] },
       "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto", "wideLayout": true },
       "targets": [{ "refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT COALESCE(SUM(net_sales), 0) AS \"순매출액\" FROM v_overview_daily WHERE $__timeFilter(date) AND ('__all' IN (${store:sqlstring}) OR store_id IN (${store:sqlstring})) AND ('__all' IN (${category:sqlstring}) OR category IN (${category:sqlstring}))" }]
     },
@@ -31,7 +31,7 @@
     {
       "id": 4, "type": "stat", "title": "총 주문 거래수", "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
       "datasource": { "type": "grafana-postgresql-datasource", "uid": "pos-scm-postgres" },
-      "fieldConfig": { "defaults": { "unit": "locale", "decimals": 0, "color": { "mode": "fixedColor", "fixedColor": "blue" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } }, "overrides": [] },
+      "fieldConfig": { "defaults": { "unit": "locale", "decimals": 0, "color": { "mode": "fixed", "fixedColor": "blue" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] } }, "overrides": [] },
       "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto", "wideLayout": true },
       "targets": [{ "refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT COALESCE(SUM(transaction_count), 0) AS \"주문 건수\" FROM v_overview_daily WHERE $__timeFilter(date) AND ('__all' IN (${store:sqlstring}) OR store_id IN (${store:sqlstring})) AND ('__all' IN (${category:sqlstring}) OR category IN (${category:sqlstring}))" }]
     },

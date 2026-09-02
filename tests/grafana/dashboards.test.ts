@@ -107,6 +107,33 @@ describe('Grafana provisioning', () => {
 });
 
 describe('Grafana dashboards', () => {
+  it('uses only color modes supported by the deployed Grafana version', async () => {
+    const supportedModes = new Set([
+      'fixed', 'shades', 'thresholds', 'palette-classic', 'palette-classic-by-name',
+      'continuous-GrYlRd', 'continuous-RdYlGr', 'continuous-BlYlRd', 'continuous-YlRd',
+      'continuous-BlPu', 'continuous-YlBl', 'continuous-blues', 'continuous-reds',
+      'continuous-greens', 'continuous-purples',
+    ]);
+
+    for (const { file, dashboard } of await loadDashboards()) {
+      const visit = (value: unknown): void => {
+        if (Array.isArray(value)) {
+          value.forEach(visit);
+          return;
+        }
+        if (!value || typeof value !== 'object') return;
+
+        const record = value as Record<string, unknown>;
+        if ('fixedColor' in record && typeof record.mode === 'string') {
+          expect(supportedModes, `${file}: unsupported color mode ${record.mode}`).toContain(record.mode);
+        }
+        Object.values(record).forEach(visit);
+      };
+
+      visit(dashboard);
+    }
+  });
+
   it('provides exactly five parseable dashboards with unique stable identities', async () => {
     const dashboards = await loadDashboards();
     expect(dashboards.map(({ file }) => file)).toEqual(Object.keys(expectedTitles).sort());
