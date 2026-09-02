@@ -122,6 +122,7 @@ describe('Grafana dashboards', () => {
       expect(dashboard.templating.list.map(({ name }) => name)).toEqual(['store', 'category']);
       for (const variable of dashboard.templating.list) {
         expect(variable.type).toBe('query');
+        expect(variable.allValue).toBe("'__all'");
         expect(variable.current).toEqual({ selected: true, text: ['All'], value: ['$__all'] });
         expect(variable.query).toMatch(/^SELECT\b/i);
         expect(variable.query).toMatch(/\bv_dashboard_(?:stores|categories)\b/i);
