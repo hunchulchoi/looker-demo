@@ -69,7 +69,9 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(response.headers['content-type']).toContain('text/html');
     expect(response.headers['content-security-policy']).toContain("default-src 'self'");
     expect(response.headers['x-content-type-options']).toBe('nosniff');
-    expect(response.body).toContain('POS·SCM 파이프라인 관리자 로그인');
+    expect(response.body).toContain('<title>NOVA RETAIL · 데이터 운영 콘솔</title>');
+    expect(response.body).toContain('aria-label="NOVA RETAIL"');
+    expect(response.body).toContain('NOVA RETAIL 데이터 운영 콘솔');
     expect(response.body).toContain('재수집 작업 등록');
     expect(response.body).toContain('분석 데이터 Excel 다운로드');
     expect(response.body).toContain('excel-export-form');
