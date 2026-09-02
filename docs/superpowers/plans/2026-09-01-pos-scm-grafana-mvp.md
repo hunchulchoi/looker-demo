@@ -17,6 +17,8 @@
 - 수동 재수집 기본 최대 범위는 31일이며 더 긴 범위는 31일 이하 작업으로 분할한다.
 - Grafana 자동 새로고침 기본값은 10초이며 DB 사용자는 분석 뷰 SELECT 전용이다.
 - 로그에는 인증정보와 원본 고객 데이터 전체를 기록하지 않는다.
+- 모든 업무 시각은 UTC로 저장하고 화면·일별 집계는 `Asia/Seoul` 기준으로 표시한다.
+- 단일 관리자 로그인은 MVP 범위이며 RBAC, Google SSO와 비상 CSV 업로드는 확장안으로 문서화한다.
 - 구현은 테스트 우선으로 진행하고 각 Task가 끝날 때 전체 테스트를 실행한다.
 
 ---
@@ -61,6 +63,10 @@ README.md                            실행·시연 안내
 docs/requirements.md                 요구사항 정의서
 docs/data-integration.md             연동·복구·실 API 전환 설계
 docs/operations.md                   배포·운영·수동 재수집 매뉴얼
+docs/non-developer-guide.md          비개발자용 직접 API 연동 설명
+docs/storage-reporting-strategy.md   저장·정기보고 비교와 권고
+docs/project-timeline-and-tco.md     1~2개월 일정·예산·운영비 추정
+THIRD_PARTY_NOTICES.md               오픈소스 라이선스 고지
 ```
 
 ### Task 1: 실행 기반과 데이터 스키마
@@ -72,7 +78,7 @@ docs/operations.md                   배포·운영·수동 재수집 매뉴얼
 
 **Interfaces:**
 - Produces: `loadConfig(env): AppConfig`, `createPool(config): Pool`, `runMigrations(pool): Promise<void>`
-- Produces DB tables: `raw_records`, `stores`, `products`, `sales`, `production`, `discounts`, `sync_checkpoints`, `ingestion_runs`, `ingestion_failures`, `quarantined_records`, `reprocessing_jobs`, `reconciliation_results`
+- Produces DB tables: `raw_records`, `stores`, `products`, `sales`, `production`, `discounts`, `sync_checkpoints`, `ingestion_runs`, `ingestion_failures`, `quarantined_records`, `reprocessing_jobs`, `reconciliation_results`, `audit_logs`
 
 - [ ] **Step 1: 설정 실패 테스트 작성**
 
@@ -104,6 +110,7 @@ it('creates idempotent source keys and operational tables', async () => {
 ```
 
 `sales`, `production`, `discounts`에는 `UNIQUE(source_system, source_record_id)`를, 체크포인트에는 `PRIMARY KEY(source_system, data_type)`을 검증한다.
+`audit_logs`에는 작업자, 작업명, 대상 기간·지점, 요청 IP, 결과와 생성 시각을 저장한다.
 
 - [ ] **Step 5: SQL 실행기와 스키마 구현 후 검증**
 
@@ -150,6 +157,7 @@ Expected: FAIL because generator is missing.
 - [ ] **Step 3: 카탈로그와 생성기 구현**
 
 5개 지점, 4개 카테고리, 20개 상품을 고정한다. 날짜·시간·지점 가중치로 매출을 만들고, 생산 계획·실적·폐기량과 일부 주문 할인 연결을 생성한다. 금액은 정수 원 단위로 유지한다.
+취소·부분 환불·음수 조정 거래를 결정적으로 생성하고 순매출에서 중복 차감되지 않게 원거래 관계를 둔다.
 
 - [ ] **Step 4: 커서·필터 API 테스트 작성**
 
@@ -296,6 +304,7 @@ it('splits a 70-day request into 31-day-or-smaller jobs', async () => {
 - [ ] **Step 4: 운영 API와 화면 구현**
 
 화면은 데이터 종류, 기간, 지점 입력과 확인 대화상자, 작업 표, 상태·진행률·신규·갱신·중복·격리·실패 수, 상세 오류, 취소·재시도 버튼을 제공한다. 사용자 입력은 DOM `textContent`로 출력하고 HTML로 삽입하지 않는다.
+작업 생성·취소·재시도는 세션 사용자, 요청 IP, 대상 기간·지점과 결과를 `audit_logs`에 기록한다.
 
 - [ ] **Step 5: 검증 및 커밋**
 
@@ -335,6 +344,7 @@ Expected: FAIL then PASS with exact fixture values.
 - [ ] **Step 4: 프로비저닝과 5개 대시보드 구현**
 
 통합·매출·생산·할인 대시보드는 설계 KPI를, 운영 대시보드는 마지막 호출·데이터 시각, 지연, 연속 실패, 미해결 실패·격리·대사·수동 작업 상태를 표시한다. 한국어 제목과 단위(원, 건, %)를 사용한다.
+Grafana 기본 타임존과 일별 SQL 경계를 `Asia/Seoul`로 설정하고 원화 세 자리 구분과 일관된 상태 색상을 적용한다.
 
 - [ ] **Step 5: 검증 및 커밋**
 
@@ -349,7 +359,7 @@ git commit -m "feat: provision business and operations dashboards"
 ### Task 7: Docker 배포와 전체 스모크 테스트
 
 **Files:**
-- Create: `Dockerfile`, `docker-compose.yml`, `tests/smoke.sh`
+- Create: `Dockerfile`, `docker-compose.yml`, `tests/smoke.sh`, `scripts/backup.sh`, `scripts/restore.sh`
 - Modify: `src/server.ts`, `.env.example`, `package.json`
 
 **Interfaces:**
@@ -368,6 +378,7 @@ Expected: FAIL because Docker deployment files are absent.
 - [ ] **Step 3: 최소 권한 Docker 구성 구현**
 
 앱은 비-root 사용자로 실행한다. PostgreSQL에는 app 쓰기 사용자와 `grafanareader`를 분리하고 분석 뷰에만 SELECT를 부여한다. Compose health dependency로 준비 순서를 보장하고 named volume을 사용한다. 비밀은 `.env`에서 주입한다.
+백업은 `pg_dump` 사용자 지정 형식과 30일 보관을 지원한다. 복구는 대상 파일 확인과 명시적 확인 플래그 없이는 실행하지 않으며 임시 DB 왕복 테스트로 검증한다.
 
 - [ ] **Step 4: 전체 스모크 검증**
 
@@ -391,7 +402,7 @@ git commit -m "feat: package complete MVP with Docker Compose"
 ### Task 8: 납품 문서와 최종 검증
 
 **Files:**
-- Create: `README.md`, `docs/requirements.md`, `docs/data-integration.md`, `docs/operations.md`
+- Create: `README.md`, `docs/requirements.md`, `docs/data-integration.md`, `docs/operations.md`, `docs/non-developer-guide.md`, `docs/storage-reporting-strategy.md`, `docs/project-timeline-and-tco.md`, `THIRD_PARTY_NOTICES.md`
 - Modify: `.gitignore`
 
 **Interfaces:**
@@ -409,11 +420,15 @@ git commit -m "feat: package complete MVP with Docker Compose"
 
 `docs/operations.md`에 기동·중지, 상태 확인, 로그 확인, 수동 재수집, 실패 재시도, 백업·복구, 관리자 비밀번호 변경, Grafana 계정 관리와 장애별 대응표를 작성한다.
 
-- [ ] **Step 4: README 작성**
+- [ ] **Step 4: 비즈니스 의사결정 문서 작성**
+
+`docs/non-developer-guide.md`에는 Google Drive 수기 방식과 직접 API 방식의 차이, 자동 복구와 중복 방지를 설명한다. `docs/storage-reporting-strategy.md`에는 PostgreSQL 권고, 확장 조건, Grafana OSS 정기 PDF 제약과 HTML 이메일·캡처·상용 기능 대안을 비교한다. `docs/project-timeline-and-tco.md`에는 4주 Mock MVP와 2~4주 실연동·안정화, 500만~1,000만원 예산 전제, 인프라 월 비용 범위와 변동 요인을 명시한다. `THIRD_PARTY_NOTICES.md`에는 직접 의존성 라이선스를 기록한다.
+
+- [ ] **Step 5: README 작성**
 
 비개발자가 Docker 설치 후 `.env.example` 복사, 비밀번호 해시 생성, `docker compose up -d`, URL 접속과 샘플 시연을 순서대로 따라 할 수 있게 한다.
 
-- [ ] **Step 5: 전체 검증 실행**
+- [ ] **Step 6: 전체 검증 실행**
 
 Run: `npm test`
 Expected: all unit and static tests PASS.
@@ -427,10 +442,9 @@ Expected: all service, ingestion, recovery, reprocessing and Grafana checks PASS
 Run: `git diff --check`
 Expected: no whitespace errors.
 
-- [ ] **Step 6: 최종 커밋**
+- [ ] **Step 7: 최종 커밋**
 
 ```bash
-git add README.md docs .gitignore
+git add README.md docs THIRD_PARTY_NOTICES.md .gitignore
 git commit -m "docs: add deployment and operations handoff"
 ```
-
