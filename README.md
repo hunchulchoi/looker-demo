@@ -66,6 +66,20 @@ docker compose ps
 
 Grafana에서 **Dashboards → POS·SCM 관제** 폴더를 열면 통합, 매출, 생산, 할인, 운영 대시보드 5개가 보입니다.
 
+### Traefik 운영 배포
+
+기존 `traefik_default` 네트워크가 있는 서버에서는 아래처럼 운영 override를 함께 사용합니다. 루트 URL은 Grafana로, `/admin`은 누락 데이터 수동 재수집 콘솔로 연결되며 관리자 쿠키는 HTTPS 전용으로 설정됩니다.
+
+```bash
+docker compose -f docker-compose.yml -f compose.traefik.yml config --quiet
+docker compose -f docker-compose.yml -f compose.traefik.yml up -d --build
+```
+
+- Grafana: <https://looker-demo.devfor.link/>
+- 수동 재수집: <https://looker-demo.devfor.link/admin>
+- PostgreSQL은 외부 네트워크에 연결하지 않습니다.
+- 직접 확인용 앱·Grafana 포트는 기본적으로 `127.0.0.1`에만 바인딩됩니다.
+
 ## 3. 추천 시연 순서
 
 1. Grafana **POS·SCM 통합 관제**에서 기간·지점·상품 카테고리 필터를 바꿔 봅니다.

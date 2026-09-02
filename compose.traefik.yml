@@ -1,0 +1,34 @@
+services:
+  app:
+    environment:
+      ADMIN_SECURE_COOKIES: "true"
+    networks:
+      - default
+      - traefik
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik_default
+      - traefik.http.routers.looker-demo-admin.rule=Host(`looker-demo.devfor.link`) && PathPrefix(`/admin`)
+      - traefik.http.routers.looker-demo-admin.entrypoints=web,websecure
+      - traefik.http.routers.looker-demo-admin.tls=true
+      - traefik.http.routers.looker-demo-admin.priority=100
+      - traefik.http.routers.looker-demo-admin.service=looker-demo-admin
+      - traefik.http.services.looker-demo-admin.loadbalancer.server.port=3000
+
+  grafana:
+    networks:
+      - default
+      - traefik
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik_default
+      - traefik.http.routers.looker-demo-grafana.rule=Host(`looker-demo.devfor.link`)
+      - traefik.http.routers.looker-demo-grafana.entrypoints=web,websecure
+      - traefik.http.routers.looker-demo-grafana.tls=true
+      - traefik.http.routers.looker-demo-grafana.service=looker-demo-grafana
+      - traefik.http.services.looker-demo-grafana.loadbalancer.server.port=3000
+
+networks:
+  traefik:
+    external: true
+    name: traefik_default
