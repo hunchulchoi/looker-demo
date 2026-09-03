@@ -8,23 +8,31 @@ services:
     labels:
       - traefik.enable=true
       - traefik.docker.network=traefik_default
-      - traefik.http.routers.looker-demo-admin.rule=Host(`looker-demo.devfor.link`) && PathPrefix(`/admin`)
-      - traefik.http.routers.looker-demo-admin.entrypoints=web,websecure
-      - traefik.http.routers.looker-demo-admin.tls=true
-      - traefik.http.routers.looker-demo-admin.priority=100
-      - traefik.http.routers.looker-demo-admin.service=looker-demo-admin
-      - traefik.http.services.looker-demo-admin.loadbalancer.server.port=3000
+      - traefik.http.routers.looker-demo-app.rule=Host(`looker-demo.devfor.link`)
+      - traefik.http.routers.looker-demo-app.entrypoints=web,websecure
+      - traefik.http.routers.looker-demo-app.tls=true
+      - traefik.http.routers.looker-demo-app.priority=100
+      - traefik.http.routers.looker-demo-app.service=looker-demo-app
+      - traefik.http.services.looker-demo-app.loadbalancer.server.port=3000
 
   grafana:
+    environment:
+      GF_SERVER_ROOT_URL: "https://looker-demo.devfor.link/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
     networks:
       - default
       - traefik
     labels:
       - traefik.enable=true
       - traefik.docker.network=traefik_default
-      - traefik.http.routers.looker-demo-grafana.rule=Host(`looker-demo.devfor.link`)
+      - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.address=http://app:3000/auth/grafana-forward
+      - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.trustForwardHeader=true
+      - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.authResponseHeaders=X-WEBAUTH-USER,X-WEBAUTH-NAME
+      - traefik.http.routers.looker-demo-grafana.rule=Host(`looker-demo.devfor.link`) && PathPrefix(`/grafana`)
       - traefik.http.routers.looker-demo-grafana.entrypoints=web,websecure
       - traefik.http.routers.looker-demo-grafana.tls=true
+      - traefik.http.routers.looker-demo-grafana.priority=200
+      - traefik.http.routers.looker-demo-grafana.middlewares=looker-demo-grafana-auth
       - traefik.http.routers.looker-demo-grafana.service=looker-demo-grafana
       - traefik.http.services.looker-demo-grafana.loadbalancer.server.port=3000
 

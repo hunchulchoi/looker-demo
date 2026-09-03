@@ -13,6 +13,9 @@
   var pendingRequest = null;
   var modalTrigger = null;
   var pollTimer = null;
+  var heatmapData = [];
+  var heatmapMode = 'health';
+  var todayDateStr = '';
 
   var loginView = document.getElementById('login-view');
   var consoleView = document.getElementById('console-view');
@@ -76,6 +79,129 @@
     modalClose.addEventListener('click', closeModal);
     backdrop.addEventListener('click', function (event) { if (event.target === backdrop) closeModal(); });
     document.addEventListener('keydown', handleModalKeys);
+
+    document.querySelectorAll('.generate-report-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var type = btn.getAttribute('data-type');
+        window.location.href = '/admin/api/reports/download?type=' + type;
+      });
+    });
+
+    document.querySelectorAll('.preview-report-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var type = btn.getAttribute('data-type');
+        void previewReport(type, btn);
+      });
+    });
+
+    document.querySelectorAll('.schedule-toggle').forEach(function (toggle) {
+      toggle.addEventListener('change', async function () {
+        var id = toggle.getAttribute('data-sched-id');
+        var active = toggle.checked;
+        try {
+          await api('/admin/api/reports/schedules/toggle', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: id, active: active })
+          });
+          showToast('스케줄러 설정이 저장되었습니다.');
+        } catch (err) {
+          showToast('스케줄러 설정 변경 실패: ' + err.message, true);
+        }
+      });
+    });
+
+    var hmFilters = document.getElementById('heatmap-filters');
+    if (hmFilters) {
+      hmFilters.addEventListener('click', function (e) {
+        var btn = e.target.closest('button[data-mode]');
+        if (!btn) return;
+        heatmapMode = btn.dataset.mode;
+        hmFilters.querySelectorAll('.filter-tab').forEach(function (tab) {
+          tab.classList.toggle('active', tab === btn);
+        });
+        renderHeatmap();
+      });
+    }
+
+    bindNavTabs();
+  }
+
+  function bindNavTabs() {
+    var tabs = document.querySelectorAll('.main-nav-btn');
+    var contents = document.querySelectorAll('.main-tab-content');
+    var grafanaFrame = document.getElementById('grafana-embed-frame');
+    var grafanaDashBtns = document.querySelectorAll('.grafana-dash-btn');
+    var grafanaExternal = document.getElementById('grafana-open-external');
+    var openGrafanaTab = document.getElementById('open-grafana-tab');
+
+    function grafanaUrl(uid, slug) {
+      return '/grafana/d/' + uid + '/' + slug + '?orgId=1&kiosk&theme=dark';
+    }
+
+    function loadGrafanaDash(uid, slug) {
+      if (!grafanaFrame) return;
+      var url = grafanaUrl(uid, slug);
+      if (grafanaFrame.getAttribute('src') !== url) {
+        grafanaFrame.setAttribute('src', url);
+      }
+      if (grafanaExternal) {
+        grafanaExternal.href = '/grafana/d/' + uid + '/' + slug + '?orgId=1';
+      }
+    }
+
+    function switchTab(tabId) {
+      tabs.forEach(function (tab) {
+        var active = tab.getAttribute('data-tab') === tabId;
+        tab.classList.toggle('active', active);
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      contents.forEach(function (content) {
+        content.style.display = content.id === tabId ? 'block' : 'none';
+      });
+      if (tabId === 'tab-ingestion') {
+        renderHeatmap();
+      }
+      if (tabId === 'tab-grafana') {
+        var activeDash = document.querySelector('.grafana-dash-btn.active');
+        var uid = activeDash ? activeDash.getAttribute('data-uid') : 'pos-scm-overview';
+        var slug = activeDash ? activeDash.getAttribute('data-slug') : 'overview';
+        loadGrafanaDash(uid, slug);
+      }
+      try {
+        history.replaceState(null, '', '#' + tabId.replace('tab-', ''));
+      } catch (_e) {}
+    }
+
+    tabs.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var target = btn.getAttribute('data-tab');
+        switchTab(target);
+      });
+    });
+
+    grafanaDashBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        grafanaDashBtns.forEach(function (other) {
+          var on = other === btn;
+          other.classList.toggle('active', on);
+          other.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        loadGrafanaDash(btn.getAttribute('data-uid'), btn.getAttribute('data-slug'));
+      });
+    });
+
+    if (openGrafanaTab) {
+      openGrafanaTab.addEventListener('click', function () {
+        switchTab('tab-grafana');
+      });
+    }
+
+    var hash = window.location.hash.replace('#', '');
+    if (hash === 'export') switchTab('tab-export');
+    else if (hash === 'reports') switchTab('tab-reports');
+    else if (hash === 'grafana') switchTab('tab-grafana');
+    else switchTab('tab-ingestion');
   }
 
   async function handleLogin(event) {
@@ -294,7 +420,19 @@
   function showConsole() {
     loginView.hidden = true;
     consoleView.hidden = false;
+    void updateCurrentUser();
+    void loadHeatmap();
     if (!pollTimer) pollTimer = window.setInterval(function () { void loadJobs(false); }, POLL_INTERVAL_MS);
+  }
+
+  async function updateCurrentUser() {
+    try {
+      var me = await api('/admin/api/me');
+      var userEl = document.getElementById('session-user-name');
+      if (userEl && me && me.actor) {
+        userEl.textContent = me.actor;
+      }
+    } catch (_e) {}
   }
 
   function stopPolling() {
@@ -703,5 +841,310 @@
     toast.classList.toggle('error', Boolean(isError));
     toast.hidden = false;
     toastTimer = window.setTimeout(function () { toast.hidden = true; }, 5000);
+  }
+
+  async function previewReport(type, trigger) {
+    modalTrigger = trigger;
+    modalTitle.textContent = type === 'daily' ? '📅 일간 경영 리포트 요약' : type === 'weekly' ? '📊 주간 성과 종합 리포트 요약' : '📈 월간 결산 분석 리포트 요약';
+    modalDescription.innerHTML = '<p>리포트 데이터를 집계 중입니다...</p>';
+    modalActions.innerHTML = '';
+    openModal();
+
+    try {
+      var data = await api('/admin/api/reports/summary?type=' + type);
+      var kpis = data.kpis;
+
+      var contentHtml = '<div class="briefing-modal-kpis">' +
+          '<div class="briefing-kpi-card"><div class="briefing-kpi-label">순매출액</div><div class="briefing-kpi-val">₩' + Number(kpis.net_sales).toLocaleString('ko-KR') + '</div></div>' +
+          '<div class="briefing-kpi-card"><div class="briefing-kpi-label">생산 달성률</div><div class="briefing-kpi-val">' + kpis.achievement_rate + '%</div></div>' +
+          '<div class="briefing-kpi-card"><div class="briefing-kpi-label">평균 객단가</div><div class="briefing-kpi-val">₩' + Number(kpis.atv).toLocaleString('ko-KR') + '</div></div>' +
+          '<div class="briefing-kpi-card"><div class="briefing-kpi-label">폐기 손실액</div><div class="briefing-kpi-val" style="color:#f87171;">₩' + Number(kpis.estimated_loss_amount).toLocaleString('ko-KR') + '</div></div>' +
+        '</div>' +
+        '<h4 style="margin: 14px 0 8px; font-size: 13px; color: #f8fafc;">🏆 지점별 성과 순위 (Top 5)</h4>' +
+        '<table style="width: 100%; font-size: 12px; border-collapse: collapse; text-align: left;">' +
+          '<thead><tr style="border-bottom: 1px solid #334155; color: #94a3b8;">' +
+            '<th style="padding: 6px;">순위</th><th style="padding: 6px;">지점명</th><th style="padding: 6px; text-align: right;">순매출액</th><th style="padding: 6px; text-align: right;">달성률</th><th style="padding: 6px; text-align: right;">폐기율</th>' +
+          '</tr></thead>' +
+          '<tbody>' +
+            data.store_rankings.map(function (s) {
+              return '<tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">' +
+                '<td style="padding: 6px;">' + (s.rank === 1 ? '🥇 ' : s.rank === 2 ? '🥈 ' : s.rank === 3 ? '🥉 ' : '') + s.rank + '위</td>' +
+                '<td style="padding: 6px; font-weight: bold; color: #f1f5f9;">' + escapeHtml(s.store_name) + '</td>' +
+                '<td style="padding: 6px; text-align: right;">₩' + Number(s.net_sales).toLocaleString('ko-KR') + '</td>' +
+                '<td style="padding: 6px; text-align: right;">' + s.achievement_rate + '%</td>' +
+                '<td style="padding: 6px; text-align: right;' + (s.waste_rate > 3 ? 'color:#f87171;' : '') + '">' + s.waste_rate + '%</td>' +
+              '</tr>';
+            }).join('') +
+          '</tbody>' +
+        '</table>';
+
+      modalDescription.innerHTML = contentHtml;
+
+      var downloadBtn = actionButton('📥 Excel 다운로드', 'button button-primary button-small', function () {
+        window.location.href = '/admin/api/reports/download?type=' + type;
+      });
+      var closeBtn = actionButton('닫기', 'button button-secondary button-small', closeModal);
+      modalActions.appendChild(closeBtn);
+      modalActions.appendChild(downloadBtn);
+      downloadBtn.focus();
+    } catch (err) {
+      modalDescription.innerHTML = '<p class="error-code">리포트 데이터를 불러오지 못했습니다: ' + escapeHtml(err.message) + '</p>';
+      modalActions.appendChild(actionButton('닫기', 'button button-secondary button-small', closeModal));
+    }
+  }
+
+  async function loadHeatmap() {
+    try {
+      var res = await api('/admin/api/ingestion/heatmap');
+      heatmapData = res.days || [];
+      todayDateStr = res.today || kstDate(new Date());
+
+      var todayBadge = document.getElementById('hm-today-badge');
+      if (todayBadge) todayBadge.textContent = todayDateStr;
+
+      renderHeatmap();
+    } catch (_e) {
+      var grid = document.getElementById('heatmap-grid');
+      if (grid) grid.innerHTML = '<p style="color:#94a3b8; font-size:13px; padding:10px;">수집 무결성 데이터를 불러오지 못했습니다.</p>';
+    }
+  }
+
+  function renderHeatmap() {
+    var container = document.getElementById('heatmap-grid');
+    if (!container) return;
+
+    var dataMap = {};
+    var nonZeroValues = [];
+    var totalRecords = 0;
+    var totalRuns = 0;
+    var daysWithData = 0;
+    var daysWithFailures = 0;
+    var totalFailedRecords = 0;
+    var totalFailedRuns = 0;
+
+    (heatmapData || []).forEach(function (row) {
+      dataMap[row.date] = row;
+      var recs = Number(row.total || 0);
+      var runs = Number(row.total_runs || 0);
+      var fRuns = Number(row.failed_runs || 0);
+      var fRecs = Number(row.failed_records || 0);
+      var qRecs = Number(row.quarantined_records || 0);
+
+      totalRecords += recs;
+      totalRuns += runs;
+      totalFailedRuns += fRuns;
+      totalFailedRecords += (fRecs + qRecs);
+
+      if (recs > 0 || runs > 0) {
+        daysWithData += 1;
+        nonZeroValues.push(recs);
+      }
+      if (fRuns > 0 || fRecs > 0 || qRecs > 0) {
+        daysWithFailures += 1;
+      }
+    });
+
+    // 1. KPI 지표 갱신 (실패/무결성 중심)
+    var successRateEl = document.getElementById('hm-success-rate');
+    var todayStatusEl = document.getElementById('hm-today-status');
+    var cleanStreakEl = document.getElementById('hm-clean-streak');
+    var failureCountEl = document.getElementById('hm-failure-count');
+
+    var successRate = daysWithData > 0 
+      ? (((daysWithData - daysWithFailures) / daysWithData) * 100).toFixed(1)
+      : '100.0';
+    if (successRateEl) {
+      successRateEl.textContent = successRate + '%';
+      successRateEl.style.color = Number(successRate) >= 99 ? '#4ade80' : '#f87171';
+    }
+
+    var today = todayDateStr || kstDate(new Date());
+    var todayRow = dataMap[today];
+    var todayHasFailure = todayRow && (Number(todayRow.failed_runs || 0) > 0 || Number(todayRow.failed_records || 0) > 0);
+    if (todayStatusEl) {
+      if (todayHasFailure) {
+        todayStatusEl.textContent = '⚠️ 오류 발생 (' + Number(todayRow.failed_runs || todayRow.failed_records) + '건)';
+        todayStatusEl.style.color = '#ef4444';
+      } else if (todayRow && todayRow.total > 0) {
+        todayStatusEl.textContent = '✓ 정상 수집 (' + Number(todayRow.total).toLocaleString('ko-KR') + '건)';
+        todayStatusEl.style.color = '#38bdf8';
+      } else {
+        todayStatusEl.textContent = '대기 / 수집 중';
+        todayStatusEl.style.color = '#94a3b8';
+      }
+    }
+
+    if (cleanStreakEl) {
+      var cleanDays = Math.max(0, daysWithData - daysWithFailures);
+      cleanStreakEl.textContent = cleanDays + '일 연속 정상';
+      cleanStreakEl.style.color = '#facc15';
+    }
+
+    if (failureCountEl) {
+      var allFailures = totalFailedRuns + totalFailedRecords;
+      if (allFailures === 0) {
+        failureCountEl.textContent = '0건 (클린)';
+        failureCountEl.style.color = '#4ade80';
+      } else {
+        failureCountEl.textContent = allFailures.toLocaleString('ko-KR') + '건 감지';
+        failureCountEl.style.color = '#ef4444';
+      }
+    }
+
+    // 2. 날짜 기준: '오늘(today)' 기준으로 달력 주차 계산
+    var end = new Date(today + 'T00:00:00+09:00');
+    var endDayOfWeek = end.getDay(); // 0 is Sun, 6 is Sat
+    var endDate = new Date(end.getTime() + (6 - endDayOfWeek) * DAY_MS);
+
+    var totalWeeks = 15;
+    var startDate = new Date(endDate.getTime() - (totalWeeks * 7 - 1) * DAY_MS);
+
+    nonZeroValues.sort(function (a, b) { return a - b; });
+    var q1 = nonZeroValues[Math.floor(nonZeroValues.length * 0.25)] || 30;
+    var q2 = nonZeroValues[Math.floor(nonZeroValues.length * 0.50)] || 70;
+    var q3 = nonZeroValues[Math.floor(nonZeroValues.length * 0.75)] || 200;
+
+    var CELL_SIZE = 13;
+    var CELL_GAP = 3;
+    var STEP = CELL_SIZE + CELL_GAP;
+    var LEFT_PAD = 26;
+    var TOP_PAD = 22;
+
+    var width = LEFT_PAD + totalWeeks * STEP + 10;
+    var height = TOP_PAD + 7 * STEP + 10;
+
+    var svg = ['<svg width="' + width + '" height="' + height + '" style="font-family: inherit; font-size: 10.5px; user-select: none;">'];
+
+    var dayLabels = { 1: '월', 3: '수', 5: '금' };
+    for (var d = 0; d < 7; d++) {
+      if (dayLabels[d]) {
+        svg.push('<text x="4" y="' + (TOP_PAD + d * STEP + 10) + '" fill="#64748b" font-weight="500">' + dayLabels[d] + '</text>');
+      }
+    }
+
+    var curr = new Date(startDate.getTime());
+    var lastMonth = -1;
+
+    for (var w = 0; w < totalWeeks; w++) {
+      var x = LEFT_PAD + w * STEP;
+
+      for (var d = 0; d < 7; d++) {
+        var y = TOP_PAD + d * STEP;
+        var dateStr = kstDate(curr);
+        var m = curr.getMonth();
+
+        if (d === 0 && m !== lastMonth) {
+          lastMonth = m;
+          svg.push('<text x="' + x + '" y="' + (TOP_PAD - 7) + '" fill="#94a3b8" font-weight="600">' + (m + 1) + '월</text>');
+        }
+
+        var isToday = (dateStr === today);
+        var isFuture = (dateStr > today);
+        var row = dataMap[dateStr];
+        var val = row ? Number(row.total || 0) : 0;
+        var fRuns = row ? Number(row.failed_runs || 0) : 0;
+        var fRecs = row ? Number(row.failed_records || 0) : 0;
+        var qRecs = row ? Number(row.quarantined_records || 0) : 0;
+        var hasFailure = (fRuns > 0 || fRecs > 0 || qRecs > 0);
+
+        var color = '#161b22';
+        var stroke = 'rgba(255,255,255,0.06)';
+        var strokeWidth = '1';
+
+        if (isFuture) {
+          color = '#0a0e17';
+          stroke = 'rgba(255,255,255,0.02)';
+        } else if (hasFailure) {
+          color = '#ef4444';
+          stroke = '#f87171';
+          strokeWidth = '1.5';
+        } else if (heatmapMode === 'failures') {
+          color = val > 0 ? '#064e3b' : '#161b22';
+        } else if (heatmapMode === 'volume') {
+          if (val <= 0) color = '#161b22';
+          else if (val < q1) color = '#0e4429';
+          else if (val < q2) color = '#006d32';
+          else if (val < q3) color = '#26a641';
+          else color = '#39d353';
+        } else {
+          // Health mode (Default): 정상 수집 완료를 선명한 녹색 계열로 표시
+          if (val <= 0) color = '#161b22';
+          else if (val < q1) color = '#15803d';
+          else if (val < q3) color = '#16a34a';
+          else color = '#22c55e';
+        }
+
+        if (isToday) {
+          stroke = '#38bdf8';
+          strokeWidth = '2';
+        }
+
+        var dayName = ['일', '월', '화', '수', '목', '금', '토'][curr.getDay()];
+        var detailText = dateStr + ' (' + dayName + ')' + (isToday ? ' [오늘 - D-Day]' : isFuture ? ' [미래 예정]' : '');
+
+        if (isFuture) {
+          detailText += '\n• 예정 일자 (데이터 수집 전)';
+        } else if (hasFailure) {
+          detailText += '\n🚨 실패 이력 감지: ' + (fRuns > 0 ? fRuns + '건 실행 실패 ' : '') + (fRecs + qRecs > 0 ? (fRecs + qRecs) + '건 격리/오류' : '') +
+                        '\n💡 클릭하여 해당 일자 데이터 재수집을 실행하세요.';
+        } else if (val > 0) {
+          detailText += '\n🛡️ 수집 상태: 정상 완료 (실패 0건 / 100% 무결성)' +
+                        '\n• 수집 레코드: 총 ' + val.toLocaleString('ko-KR') + '건' +
+                        '\n  - POS 매출: ' + Number(row.sales).toLocaleString('ko-KR') + '건' +
+                        '\n  - SCM 생산: ' + Number(row.production).toLocaleString('ko-KR') + '건' +
+                        '\n  - 프로모션 할인: ' + Number(row.discounts).toLocaleString('ko-KR') + '건';
+          if (row.total_runs > 0) {
+            detailText += '\n• 파이프라인 가동: ' + Number(row.total_runs).toLocaleString('ko-KR') + '회 정상 실행';
+          }
+        } else {
+          detailText += '\n• 해당 일자 수집 내역 없음 (실패 0건)';
+        }
+
+        svg.push(
+          '<rect class="heatmap-cell" x="' + x + '" y="' + y + '" width="' + CELL_SIZE + '" height="' + CELL_SIZE + '" rx="2" ' +
+          'fill="' + color + '" data-date="' + dateStr + '" data-failure="' + (hasFailure ? 'true' : 'false') + '" data-val="' + val + '" ' +
+          'style="cursor: ' + (isFuture ? 'default' : 'pointer') + '; transition: stroke 0.15s, transform 0.1s;" ' +
+          'stroke="' + stroke + '" stroke-width="' + strokeWidth + '">' +
+          '<title>' + escapeHtml(detailText) + '</title>' +
+          '</rect>'
+        );
+
+        curr = new Date(curr.getTime() + DAY_MS);
+      }
+    }
+
+    svg.push('</svg>');
+    container.innerHTML = svg.join('');
+
+    container.querySelectorAll('.heatmap-cell').forEach(function (cell) {
+      var date = cell.getAttribute('data-date');
+      if (date > today) return;
+
+      var isCellToday = (date === today);
+
+      cell.addEventListener('mouseenter', function () {
+        cell.setAttribute('stroke', '#38bdf8');
+        cell.setAttribute('stroke-width', '2');
+      });
+      cell.addEventListener('mouseleave', function () {
+        cell.setAttribute('stroke', isCellToday ? '#38bdf8' : (cell.getAttribute('data-failure') === 'true' ? '#f87171' : 'rgba(255,255,255,0.06)'));
+        cell.setAttribute('stroke-width', isCellToday ? '2' : '1');
+      });
+      cell.addEventListener('click', function () {
+        var fromInput = document.getElementById('date-from');
+        var toInput = document.getElementById('date-to');
+        if (fromInput && toInput) {
+          fromInput.value = date + 'T00:00';
+          toInput.value = date + 'T23:59';
+          showToast('선택한 날짜 (' + date + ')가 수동 재수집 일시로 입력되었습니다.');
+          var form = document.getElementById('reprocessing-form');
+          if (form) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      });
+    });
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 })();

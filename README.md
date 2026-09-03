@@ -60,24 +60,27 @@ docker compose ps
 
 | 화면 | 주소 | 로그인 |
 | --- | --- | --- |
-| 앱 상태 | <http://localhost:3000/health> | 없음 |
-| 재수집·Excel 운영 콘솔 | <http://localhost:3000/admin> | 2.2에서 입력한 원본 비밀번호 |
-| Grafana | <http://localhost:3001> | `.env`의 `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` |
+| 앱 상태 | <http://localhost:13000/health> | 없음 |
+| 재수집·Excel 운영 콘솔 | <http://localhost:13000/admin> | 2.2에서 입력한 원본 비밀번호 |
+| Looker 웹 대시보드 | <http://localhost:13000/looker> | 없음 (인증 불필요) |
+| Grafana 대시보드 | <http://localhost:13001/grafana/> | 없음 (익명 뷰어 기본 활성화) |
 
-Grafana에서 **Dashboards → POS·SCM 관제** 폴더를 열면 통합, 매출, 생산, 할인, 운영 대시보드 5개가 보입니다.
+Grafana에서 **Dashboards → POS·SCM 관제** 폴더를 열면 통합, 매출, 생산, 할인, 운영 대시보드 5개가 보이며, Looker Studio 웹 대시보드(`/looker`)에서도 동일한 5대 대시보드를 인터랙티브하게 확인하실 수 있습니다. 자세한 연동 및 명세는 [Looker Studio 가이드](docs/looker-studio-guide.md)를 참고하세요.
 
 ### Traefik 운영 배포
 
-기존 `traefik_default` 네트워크가 있는 서버에서는 아래처럼 운영 override를 함께 사용합니다. 루트 URL은 Grafana로, `/admin`은 누락 데이터 수동 재수집 콘솔로 연결되며 관리자 쿠키는 HTTPS 전용으로 설정됩니다.
+기존 `traefik_default` 네트워크가 있는 서버에서는 아래처럼 운영 override를 함께 사용합니다. 루트 URL은 운영 콘솔 로그인 화면으로 리다이렉트되며, `/looker`는 Looker Studio 웹 대시보드, `/grafana`는 Grafana 대시보드로 라우팅됩니다.
 
 ```bash
 docker compose -f docker-compose.yml -f compose.traefik.yml config --quiet
 docker compose -f docker-compose.yml -f compose.traefik.yml up -d --build
 ```
 
-- Grafana: <https://looker-demo.devfor.link/>
-- 수동 재수집: <https://looker-demo.devfor.link/admin>
-- PostgreSQL은 외부 네트워크에 연결하지 않습니다.
+- 기본 루트: <https://looker-demo.devfor.link/> (→ `/admin` 자동 리다이렉트)
+- 데이터 운영 콘솔: <https://looker-demo.devfor.link/admin>
+- Looker 웹 대시보드: <https://looker-demo.devfor.link/looker>
+- Grafana 관제 대시보드: <https://looker-demo.devfor.link/grafana>
+- PostgreSQL은 외부 네트워크에 직접 노출하지 않고 읽기 전용 뷰 및 터널을 통해 안전하게 중계합니다.
 - 직접 확인용 앱·Grafana 포트는 기본적으로 `127.0.0.1`에만 바인딩됩니다.
 
 ## 3. 추천 시연 순서

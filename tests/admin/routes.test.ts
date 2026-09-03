@@ -163,7 +163,7 @@ describeWithDatabase('admin reprocessing routes', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['set-cookie']).toEqual(expect.stringContaining('HttpOnly'));
     expect(response.headers['set-cookie']).toEqual(expect.stringContaining('SameSite=Strict'));
-    expect(response.headers['set-cookie']).toEqual(expect.stringContaining('Path=/admin'));
+    expect(response.headers['set-cookie']).toEqual(expect.stringContaining('Path=/'));
   });
 
   it('downloads an authenticated Excel workbook with strict validated filters and safe headers', async () => {

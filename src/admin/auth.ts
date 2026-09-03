@@ -200,11 +200,13 @@ export class AdminAuth {
   }
 
   clearCookie(): string {
-    return `${COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0${this.secureSuffix()}`;
+    return `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${this.secureSuffix()}`;
   }
 
   private sessionCookie(token: string): string {
-    return `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=${SESSION_TTL_MILLISECONDS / 1_000}${this.secureSuffix()}`;
+    // Path=/ so Traefik ForwardAuth on /grafana receives the admin session cookie.
+    // SameSite=Lax keeps OAuth return navigations working while blocking CSRF from foreign sites.
+    return `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_MILLISECONDS / 1_000}${this.secureSuffix()}`;
   }
 
   private secureSuffix(): string {

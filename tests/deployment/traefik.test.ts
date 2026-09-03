@@ -4,15 +4,16 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 describe('Traefik production routing', () => {
-  it('routes the public root to Grafana and only /admin to the operations app', async () => {
+  it('routes /grafana to Grafana and root/admin/looker to the operations app', async () => {
     const compose = await readFile(join(process.cwd(), 'compose.traefik.yml'), 'utf8');
 
     expect(compose).toContain('traefik_default');
     expect(compose).toMatch(/Host\(`looker-demo\.devfor\.link`\)/);
-    expect(compose).toMatch(/PathPrefix\(`\/admin`\)/);
+    expect(compose).toMatch(/PathPrefix\(`\/grafana`\)/);
     expect(compose).toMatch(/looker-demo-grafana\.loadbalancer\.server\.port=3000/);
-    expect(compose).toMatch(/looker-demo-admin\.loadbalancer\.server\.port=3000/);
-    expect(compose).toMatch(/looker-demo-admin\.priority=100/);
+    expect(compose).toMatch(/looker-demo-app\.loadbalancer\.server\.port=3000/);
+    expect(compose).toMatch(/looker-demo-app\.priority=100/);
+    expect(compose).toMatch(/looker-demo-grafana\.priority=200/);
   });
 
   it('keeps direct host ports on loopback and enables secure admin cookies', async () => {

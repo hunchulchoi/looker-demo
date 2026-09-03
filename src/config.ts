@@ -13,6 +13,9 @@ export interface AppConfig {
   overlapMinutes: number;
   mockClockOffsetMs: number;
   adminPasswordHash: string;
+  googleClientId?: string;
+  googleClientSecret?: string;
+  appBaseUrl?: string;
 }
 
 const configSchema = z.object({
@@ -28,6 +31,9 @@ const configSchema = z.object({
   OVERLAP_MINUTES: z.coerce.number().int().nonnegative().default(10),
   MOCK_CLOCK_OFFSET_MS: z.coerce.number().int().nonnegative().default(0),
   ADMIN_PASSWORD_HASH: z.string().min(1),
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  APP_BASE_URL: z.string().optional(),
 }).superRefine((value, context) => {
   if (value.DATABASE_URL) return;
   const missing = [
@@ -63,5 +69,8 @@ export function loadConfig(
     overlapMinutes: parsed.OVERLAP_MINUTES,
     mockClockOffsetMs: parsed.MOCK_CLOCK_OFFSET_MS,
     adminPasswordHash: parsed.ADMIN_PASSWORD_HASH,
+    googleClientId: parsed.GOOGLE_CLIENT_ID,
+    googleClientSecret: parsed.GOOGLE_CLIENT_SECRET,
+    appBaseUrl: parsed.APP_BASE_URL,
   };
 }

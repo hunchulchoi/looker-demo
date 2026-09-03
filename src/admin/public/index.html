@@ -4,8 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>NOVA RETAIL · 데이터 운영 콘솔</title>
-  <link rel="stylesheet" href="/admin/styles.css">
+  <title>NOVA RETAIL · POS·SCM 데이터 운영 콘솔</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/admin/styles.css?v=2">
 </head>
 <body>
   <a class="skip-link" href="#main-content">본문으로 바로가기</a>
@@ -17,17 +21,37 @@
         <span class="brand-mark" aria-hidden="true">NR</span>
         <span class="brand-name">NOVA <strong>RETAIL</strong></span>
       </div>
-      <p class="eyebrow">RETAIL INTELLIGENCE</p>
-      <h1 id="login-title">NOVA RETAIL 데이터 운영 콘솔</h1>
-      <p class="login-copy">승인된 운영자만 재수집 작업을 생성하고 실행 이력을 확인할 수 있습니다.</p>
+      <p class="eyebrow"><span class="pulse-dot"></span>RETAIL INTELLIGENCE PLATFORM</p>
+      <h1 id="login-title">POS·SCM 데이터 운영 콘솔</h1>
+      <p class="login-copy">데이터 파이프라인 관제, 멱등 수동 재수집, 정기 경영 리포트 발간 및 분석 다운로드 콘솔</p>
+      
+      <!-- Google OAuth Login Button -->
+      <a href="/auth/google" class="google-login-btn" style="display: flex; align-items: center; justify-content: center; gap: 10px; background: #ffffff; color: #1f2937; text-decoration: none; font-weight: 600; font-size: 15px; padding: 12px 16px; border-radius: 8px; margin-bottom: 18px; box-shadow: 0 2px 4px rgba(0,0,0,0.2); transition: opacity 0.2s;">
+        <svg width="18" height="18" viewBox="0 0 24 24">
+          <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+          <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+          <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
+          <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
+        </svg>
+        Google 계정으로 로그인 / 가입
+      </a>
+
+      <div style="display: flex; align-items: center; text-align: center; margin: 16px 0; color: #64748b; font-size: 13px;">
+        <span style="flex: 1; border-bottom: 1px solid rgba(255,255,255,0.12);"></span>
+        <span style="padding: 0 10px;">또는 관리자 비밀번호로 로그인</span>
+        <span style="flex: 1; border-bottom: 1px solid rgba(255,255,255,0.12);"></span>
+      </div>
+
       <form id="login-form" novalidate>
-        <label for="admin-password">관리자 접근 비밀번호</label>
+        <label for="admin-password">관리자 인증 비밀번호</label>
         <input id="admin-password" name="password" type="password" required autocomplete="current-password"
-          placeholder="환경변수에 설정된 비밀번호를 입력하세요">
+          placeholder="관리자 비밀번호를 입력하세요">
         <p id="login-error" class="field-error" role="alert" hidden></p>
         <button class="button button-primary button-block" type="submit">인증 및 콘솔 접속</button>
       </form>
-      <p class="security-note">세션은 8시간 후 만료되며 브라우저 스크립트에서 접근할 수 없는 보안 쿠키로 유지됩니다.</p>
+      <p class="security-note">
+        세션은 8시간 후 만료되며 보안 쿠키로 보호됩니다. · <a href="/privacy" style="color: #60a5fa;" target="_blank">개인정보처리방침</a>
+      </p>
     </section>
   </main>
 
@@ -37,175 +61,417 @@
         <div class="identity" aria-label="NOVA RETAIL">
           <span class="brand-mark brand-mark-small" aria-hidden="true">NR</span>
           <div>
-            <p class="eyebrow">NOVA RETAIL · DATA OPERATIONS</p>
-            <h1>NOVA RETAIL 데이터 운영 콘솔</h1>
+            <p class="eyebrow"><span class="pulse-dot live"></span>DATA OPERATIONS CONSOLE</p>
+            <h1>NOVA RETAIL 데이터 관제 콘솔</h1>
           </div>
         </div>
         <div class="session-actions">
-          <span class="health-indicator">재수집 작업 관리</span>
-          <span class="session-user">운영자 <strong>admin</strong></span>
-          <button id="logout-button" class="button button-ghost" type="button">로그아웃</button>
+          <a href="/looker" class="nav-pill-btn" style="text-decoration: none;">📊 Looker 대시보드</a>
+          <button type="button" class="nav-pill-btn" id="open-grafana-tab" style="border: none; cursor: pointer;">📈 Grafana 관제</button>
+          <span class="health-indicator"><span class="pulse-dot live"></span> 파이프라인 정상 가동</span>
+          <span class="session-user">접속자 <strong id="session-user-name">admin</strong></span>
+          <button id="logout-button" class="button button-ghost button-small" type="button">로그아웃</button>
         </div>
       </div>
     </header>
 
     <main id="main-content" class="app-shell">
-      <section class="section-heading" aria-labelledby="control-title">
-        <div>
-          <p class="eyebrow">MANUAL RECOVERY</p>
-          <h2 id="control-title">수동 재수집 제어판</h2>
-          <p>원본 데이터는 삭제하지 않습니다. 기존 멱등 UPSERT 경로로 신규·변경분만 안전하게 반영합니다.</p>
-        </div>
-        <span class="idempotency-badge">✓ 멱등 적재 보호</span>
-      </section>
-
-      <section class="panel control-panel">
-        <form id="reprocessing-form" class="control-grid" novalidate>
-          <div class="field">
-            <label for="data-type">수집 대상 데이터</label>
-            <select id="data-type" name="type">
-              <option value="all">전체 데이터 (매출·생산·할인 통합)</option>
-              <option value="sales">POS 매출 내역 (주문/결제)</option>
-              <option value="production">SCM 생산 실적 (계획/생산/폐기)</option>
-              <option value="discounts">프로모션 및 주문 할인</option>
-            </select>
-          </div>
-          <div class="date-fields">
-            <div class="field">
-              <label for="date-from">수집 시작 일시 (KST)</label>
-              <input id="date-from" name="from" type="datetime-local" required>
-            </div>
-            <span class="date-divider" aria-hidden="true">→</span>
-            <div class="field">
-              <label for="date-to">수집 종료 일시 (KST)</label>
-              <input id="date-to" name="to" type="datetime-local" required>
-            </div>
-          </div>
-          <div class="field">
-            <label for="store-id">대상 지점 선택</label>
-            <select id="store-id" name="storeId">
-              <option value="all">전 지점 (5개 지점 전체)</option>
-              <option value="store-gangnam">강남점</option>
-              <option value="store-hongdae">홍대점</option>
-              <option value="store-jamsil">잠실점</option>
-              <option value="store-yeouido">여의도점</option>
-              <option value="store-seongsu">성수점</option>
-            </select>
-          </div>
-          <button class="button button-primary submit-button" type="submit">재수집 작업 등록</button>
-          <p id="form-error" class="field-error form-error" role="alert" hidden></p>
-        </form>
-      </section>
-
-      <section class="section-heading compact" aria-labelledby="export-title">
-        <div>
-          <p class="eyebrow">ANALYTICS EXPORT</p>
-          <h2 id="export-title">분석 데이터 다운로드</h2>
-          <p>선택한 기간·지점·카테고리의 대시보드 집계 데이터를 Excel(.xlsx) 파일로 저장합니다.</p>
-        </div>
-        <span class="export-badge">최대 366일 · 시트당 50,000행</span>
-      </section>
-
-      <section class="panel control-panel export-panel">
-        <form id="excel-export-form" class="export-grid" novalidate>
-          <div class="field">
-            <label for="export-type">다운로드 데이터</label>
-            <select id="export-type" name="type">
-              <option value="all">전체 (요약·매출·생산·할인)</option>
-              <option value="overview">통합 요약</option>
-              <option value="sales">매출</option>
-              <option value="production">생산</option>
-              <option value="discounts">할인</option>
-            </select>
-          </div>
-          <div class="date-fields">
-            <div class="field">
-              <label for="export-from">기간 시작 (KST)</label>
-              <input id="export-from" name="from" type="date" required>
-            </div>
-            <span class="date-divider" aria-hidden="true">→</span>
-            <div class="field">
-              <label for="export-to">기간 종료 (KST)</label>
-              <input id="export-to" name="to" type="date" required>
-            </div>
-          </div>
-          <div class="field">
-            <label for="export-store">지점</label>
-            <select id="export-store" name="storeId">
-              <option value="">전 지점</option>
-              <option value="store-gangnam">강남점</option>
-              <option value="store-hongdae">홍대점</option>
-              <option value="store-jamsil">잠실점</option>
-              <option value="store-yeouido">여의도점</option>
-              <option value="store-seongsu">성수점</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="export-category">카테고리</label>
-            <select id="export-category" name="category">
-              <option value="">전체 카테고리</option>
-              <option value="커피">커피</option>
-              <option value="음료">음료</option>
-              <option value="베이커리">베이커리</option>
-              <option value="식사">식사</option>
-            </select>
-          </div>
-          <button id="excel-export-button" class="button button-primary export-button" type="submit">분석 데이터 Excel 다운로드</button>
-          <p id="excel-export-error" class="field-error form-error" role="alert" hidden></p>
-        </form>
-      </section>
-
-      <section aria-labelledby="active-title">
-        <div class="section-heading compact">
+      <!-- Main Category Navigation Menu Tabs -->
+      <nav class="main-nav-tabs" role="tablist" aria-label="주요 업무 메뉴">
+        <button type="button" class="main-nav-btn active" data-tab="tab-ingestion" role="tab" aria-selected="true">
+          <span class="nav-icon">🌱</span>
           <div>
-            <p class="eyebrow">ACTIVE QUEUE</p>
-            <h2 id="active-title">진행 중인 작업 큐</h2>
+            <div class="nav-title">수집 관리</div>
+            <div class="nav-desc">잔디 맵 · 수동 재수집 · 진행 큐 & 이력</div>
           </div>
-          <span id="last-updated" class="last-updated">마지막 갱신 —</span>
-        </div>
-        <div id="active-jobs" class="active-grid" aria-live="polite"></div>
-      </section>
+        </button>
 
-      <section aria-labelledby="history-title">
-        <div class="section-heading history-heading">
+        <button type="button" class="main-nav-btn" data-tab="tab-export" role="tab" aria-selected="false">
+          <span class="nav-icon">📥</span>
           <div>
-            <p class="eyebrow">EXECUTION HISTORY</p>
-            <h2 id="history-title">재수집 실행 이력</h2>
+            <div class="nav-title">자료 다운로드</div>
+            <div class="nav-desc">기간·지점·카테고리별 Excel 원장 추출</div>
           </div>
-          <div id="status-filters" class="filter-tabs" role="group" aria-label="작업 상태 필터">
-            <button class="filter-tab active" type="button" data-filter="all" aria-pressed="true">전체</button>
-            <button class="filter-tab" type="button" data-filter="SUCCEEDED" aria-pressed="false">성공</button>
-            <button class="filter-tab" type="button" data-filter="PARTIAL" aria-pressed="false">부분완료</button>
-            <button class="filter-tab" type="button" data-filter="FAILED" aria-pressed="false">실패</button>
-            <button class="filter-tab" type="button" data-filter="CANCELLED" aria-pressed="false">취소</button>
+        </button>
+
+        <button type="button" class="main-nav-btn" data-tab="tab-reports" role="tab" aria-selected="false">
+          <span class="nav-icon">📊</span>
+          <div>
+            <div class="nav-title">정기 분석</div>
+            <div class="nav-desc">일간·주간·월간 경영 리포트 & 자동 스케줄</div>
           </div>
+        </button>
+
+        <button type="button" class="main-nav-btn" data-tab="tab-grafana" role="tab" aria-selected="false">
+          <span class="nav-icon">📈</span>
+          <div>
+            <div class="nav-title">Grafana 관제</div>
+            <div class="nav-desc">통합·매출·생산·할인·운영 대시보드</div>
+          </div>
+        </button>
+      </nav>
+
+      <!-- 1. 수집 관리 탭 (잔디 맵 + 수동 재수집 + 작업 큐 + 실행 이력) -->
+      <div id="tab-ingestion" class="main-tab-content">
+        <!-- Ingestion Activity Heatmap (오늘 기준 & 무결성/실패 이력 중심) -->
+        <section class="panel heatmap-panel" style="margin-bottom: 24px; padding: 22px 24px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px; background: #131722;">
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px; margin-bottom: 16px;">
+            <div>
+              <p class="eyebrow"><span class="pulse-dot live"></span>INGESTION INTEGRITY & HEALTH HEATMAP</p>
+              <h2 style="font-size: 19px; font-weight: 700; color: #fff; margin: 4px 0 4px; letter-spacing: -0.3px;">
+                🌱 데이터 수집 무결성 잔디 그래프
+              </h2>
+              <p style="font-size: 13.5px; color: #94a3b8; margin: 0;">
+                오늘(<strong id="hm-today-badge" style="color: #38bdf8;">2026-09-03</strong>) 기준 최근 90일간의 파이프라인 수집 성공 및 실패 이력을 실시간 점검합니다.
+              </p>
+            </div>
+            <div style="display: flex; gap: 6px; align-items: center;" id="heatmap-filters">
+              <button type="button" class="filter-tab active" data-mode="health" style="padding: 6px 12px; font-size: 13px;">🛡️ 성공/실패 건전성</button>
+              <button type="button" class="filter-tab" data-mode="failures" style="padding: 6px 12px; font-size: 13px;">🚨 실패 이력 감지</button>
+              <button type="button" class="filter-tab" data-mode="volume" style="padding: 6px 12px; font-size: 13px;">📦 수집량 규모별</button>
+            </div>
+          </div>
+
+          <!-- Heatmap Metrics Bar (실패/건전성 중심) -->
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 18px;">
+            <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 10px 14px;">
+              <span style="font-size: 12px; color: #94a3b8; display: block;">수집 성공률 (무결성)</span>
+              <strong id="hm-success-rate" style="font-size: 19px; color: #4ade80; font-family: 'JetBrains Mono', monospace;">100.0%</strong>
+            </div>
+            <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 10px 14px;">
+              <span style="font-size: 12px; color: #94a3b8; display: block;">오늘 수집 상태</span>
+              <strong id="hm-today-status" style="font-size: 17px; color: #38bdf8; font-family: 'JetBrains Mono', monospace;">정상 완료</strong>
+            </div>
+            <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 10px 14px;">
+              <span style="font-size: 12px; color: #94a3b8; display: block;">연속 무장애 가동</span>
+              <strong id="hm-clean-streak" style="font-size: 19px; color: #facc15; font-family: 'JetBrains Mono', monospace;">93일 연속</strong>
+            </div>
+            <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.06); border-radius: 8px; padding: 10px 14px;">
+              <span style="font-size: 12px; color: #94a3b8; display: block;">실패 / 격리 감지</span>
+              <strong id="hm-failure-count" style="font-size: 19px; color: #e2e8f0; font-family: 'JetBrains Mono', monospace;">0건 (클린)</strong>
+            </div>
+          </div>
+
+          <!-- Heatmap Grid -->
+          <div id="heatmap-wrapper" style="overflow-x: auto; padding: 6px 0 10px; -webkit-overflow-scrolling: touch;">
+            <div id="heatmap-grid" style="display: inline-block; min-width: 700px;"></div>
+          </div>
+
+          <!-- Legend & Hint -->
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 12.5px; color: #94a3b8;">
+            <span>💡 <em>잔디 타일을 클릭하면 해당 날짜가 아래 '수동 재수집' 입력창에 자동 세팅됩니다.</em></span>
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <span style="display: flex; align-items: center; gap: 4px;">
+                <span style="display: inline-block; width: 12px; height: 12px; border-radius: 2px; background: #22c55e;"></span>
+                정상 수집 (실패 0건)
+              </span>
+              <span style="display: flex; align-items: center; gap: 4px;">
+                <span style="display: inline-block; width: 12px; height: 12px; border-radius: 2px; background: #ef4444;"></span>
+                실패/격리 발생
+              </span>
+              <span style="display: flex; align-items: center; gap: 4px;">
+                <span style="display: inline-block; width: 12px; height: 12px; border-radius: 2px; border: 2px solid #38bdf8; background: #22c55e;"></span>
+                오늘 (D-Day)
+              </span>
+              <span style="display: flex; align-items: center; gap: 4px;">
+                <span style="display: inline-block; width: 12px; height: 12px; border-radius: 2px; background: #161b22; border: 1px solid rgba(255,255,255,0.1);"></span>
+                미수집
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 수동 재수집 제어판 -->
+        <section class="section-heading" aria-labelledby="control-title">
+          <div>
+            <p class="eyebrow">MANUAL RECOVERY</p>
+            <h2 id="control-title">수동 재수집 제어판</h2>
+            <p>원본 데이터는 삭제하지 않습니다. 기존 멱등 UPSERT 경로로 신규·변경분만 안전하게 반영합니다.</p>
+          </div>
+          <span class="idempotency-badge">✓ 멱등 적재 보호</span>
+        </section>
+
+        <section class="panel control-panel">
+          <form id="reprocessing-form" class="control-grid" novalidate>
+            <div class="field">
+              <label for="data-type">수집 대상 데이터</label>
+              <select id="data-type" name="type">
+                <option value="all">전체 데이터 (매출·생산·할인 통합)</option>
+                <option value="sales">POS 매출 내역 (주문/결제)</option>
+                <option value="production">SCM 생산 실적 (계획/생산/폐기)</option>
+                <option value="discounts">프로모션 및 주문 할인</option>
+              </select>
+            </div>
+            <div class="date-fields">
+              <div class="field">
+                <label for="date-from">수집 시작 일시 (KST)</label>
+                <input id="date-from" name="from" type="datetime-local" required>
+              </div>
+              <span class="date-divider" aria-hidden="true">→</span>
+              <div class="field">
+                <label for="date-to">수집 종료 일시 (KST)</label>
+                <input id="date-to" name="to" type="datetime-local" required>
+              </div>
+            </div>
+            <div class="field">
+              <label for="store-id">대상 지점 선택</label>
+              <select id="store-id" name="storeId">
+                <option value="all">전 지점 (5개 지점 전체)</option>
+                <option value="store-gangnam">강남점</option>
+                <option value="store-hongdae">홍대점</option>
+                <option value="store-jamsil">잠실점</option>
+                <option value="store-yeouido">여의도점</option>
+                <option value="store-seongsu">성수점</option>
+              </select>
+            </div>
+            <button class="button button-primary submit-button" type="submit">재수집 작업 등록</button>
+            <p id="form-error" class="field-error form-error" role="alert" hidden></p>
+          </form>
+        </section>
+
+        <!-- 진행 중인 작업 큐 -->
+        <section aria-labelledby="active-title">
+          <div class="section-heading compact">
+            <div>
+              <p class="eyebrow">ACTIVE QUEUE</p>
+              <h2 id="active-title">진행 중인 작업 큐</h2>
+            </div>
+            <span id="last-updated" class="last-updated">마지막 갱신 —</span>
+          </div>
+          <div id="active-jobs" class="active-grid" aria-live="polite"></div>
+        </section>
+
+        <!-- 재수집 실행 이력 -->
+        <section aria-labelledby="history-title">
+          <div class="section-heading history-heading">
+            <div>
+              <p class="eyebrow">EXECUTION HISTORY</p>
+              <h2 id="history-title">재수집 실행 이력</h2>
+            </div>
+            <div id="status-filters" class="filter-tabs" role="group" aria-label="작업 상태 필터">
+              <button class="filter-tab active" type="button" data-filter="all" aria-pressed="true">전체</button>
+              <button class="filter-tab" type="button" data-filter="SUCCEEDED" aria-pressed="false">성공</button>
+              <button class="filter-tab" type="button" data-filter="PARTIAL" aria-pressed="false">부분완료</button>
+              <button class="filter-tab" type="button" data-filter="FAILED" aria-pressed="false">실패</button>
+              <button class="filter-tab" type="button" data-filter="CANCELLED" aria-pressed="false">취소</button>
+            </div>
+          </div>
+          <div class="panel table-panel">
+            <div id="history-loading" class="skeleton-list" aria-label="이력 불러오는 중">
+              <span></span><span></span><span></span>
+            </div>
+            <div id="history-empty" class="empty-state" hidden>
+              <span aria-hidden="true">📭</span>
+              <strong>선택한 조건에 해당하는 재수집 실행 이력이 없습니다.</strong>
+              <p>상단 제어판에서 새로운 재수집 작업을 등록해 주세요.</p>
+            </div>
+            <div id="history-table-wrap" class="table-wrap" hidden>
+              <table>
+                <thead><tr>
+                  <th scope="col">작업</th><th scope="col">요청 범위</th><th scope="col">상태</th>
+                  <th scope="col">수신</th><th scope="col">신규</th><th scope="col">갱신</th>
+                  <th scope="col">동일</th><th scope="col">격리</th><th scope="col">실패</th><th scope="col">작업</th>
+                </tr></thead>
+                <tbody id="history-body"></tbody>
+              </table>
+            </div>
+            <nav class="history-pagination" aria-label="재수집 실행 이력 페이지">
+              <button id="history-previous" class="button button-secondary button-small" type="button">이전 페이지</button>
+              <span id="history-page-status" class="page-status" aria-live="polite">1 / 1 페이지</span>
+              <button id="history-next" class="button button-secondary button-small" type="button">다음 페이지</button>
+            </nav>
+          </div>
+        </section>
+      </div>
+
+      <!-- 2. 자료 다운로드 탭 (Analytics Export) -->
+      <div id="tab-export" class="main-tab-content" style="display: none;">
+        <section class="section-heading compact" aria-labelledby="export-title">
+          <div>
+            <p class="eyebrow">ANALYTICS EXPORT</p>
+            <h2 id="export-title">분석 데이터 다운로드</h2>
+            <p>선택한 기간·지점·카테고리의 대시보드 집계 데이터를 Excel(.xlsx) 파일로 저장합니다.</p>
+          </div>
+          <span class="export-badge">최대 366일 · 시트당 50,000행</span>
+        </section>
+
+        <section class="panel control-panel export-panel">
+          <form id="excel-export-form" class="export-grid" novalidate>
+            <div class="field">
+              <label for="export-type">다운로드 데이터</label>
+              <select id="export-type" name="type">
+                <option value="all">전체 (요약·매출·생산·할인)</option>
+                <option value="overview">통합 요약</option>
+                <option value="sales">매출</option>
+                <option value="production">생산</option>
+                <option value="discounts">할인</option>
+              </select>
+            </div>
+            <div class="date-fields">
+              <div class="field">
+                <label for="export-from">기간 시작 (KST)</label>
+                <input id="export-from" name="from" type="date" required>
+              </div>
+              <span class="date-divider" aria-hidden="true">→</span>
+              <div class="field">
+                <label for="export-to">기간 종료 (KST)</label>
+                <input id="export-to" name="to" type="date" required>
+              </div>
+            </div>
+            <div class="field">
+              <label for="export-store">지점</label>
+              <select id="export-store" name="storeId">
+                <option value="">전 지점</option>
+                <option value="store-gangnam">강남점</option>
+                <option value="store-hongdae">홍대점</option>
+                <option value="store-jamsil">잠실점</option>
+                <option value="store-yeouido">여의도점</option>
+                <option value="store-seongsu">성수점</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="export-category">카테고리</label>
+              <select id="export-category" name="category">
+                <option value="">전체 카테고리</option>
+                <option value="커피">커피</option>
+                <option value="음료">음료</option>
+                <option value="베이커리">베이커리</option>
+                <option value="식사">식사</option>
+              </select>
+            </div>
+            <button id="excel-export-button" class="button button-primary export-button" type="submit">분석 데이터 Excel 다운로드</button>
+            <p id="excel-export-error" class="field-error form-error" role="alert" hidden></p>
+          </form>
+        </section>
+      </div>
+
+      <!-- 3. 정기 분석 탭 (Scheduled Reports) -->
+      <div id="tab-reports" class="main-tab-content" style="display: none;">
+        <section class="section-heading compact" aria-labelledby="report-section-title">
+          <div>
+            <p class="eyebrow">SCHEDULED REPORTS</p>
+            <h2 id="report-section-title">정기 경영 리포트</h2>
+            <p>경영진 및 매장 운영진을 위한 일간·주간·월간 정기 결산 리포트 자동 발간 및 즉시 생성</p>
+          </div>
+          <span class="report-badge">일간 · 주간 · 월간 스케줄러</span>
+        </section>
+
+        <section class="panel control-panel reports-control-panel">
+          <div class="scheduled-reports-grid">
+            <!-- Daily Report Card -->
+            <div class="report-card">
+              <div class="report-card-header">
+                <span class="report-icon">📅</span>
+                <div>
+                  <h3 class="report-card-title">일간 경영 리포트</h3>
+                  <span class="report-freq">매일 09:00 KST 발간</span>
+                </div>
+              </div>
+              <p class="report-desc">전일(D-1) 24시간 POS 실시간 매출, 품목별 생산 및 폐기 손실액 핵심 지표 종합 브리핑</p>
+              <div class="report-meta">
+                <span>대상: 경영진, 점주</span>
+                <span>범위: 전일 1일간</span>
+              </div>
+              <div class="report-card-actions">
+                <button type="button" class="button button-small button-secondary preview-report-btn" data-type="daily">미리보기</button>
+                <button type="button" class="button button-small button-primary generate-report-btn" data-type="daily">즉시 다운로드 (.xlsx)</button>
+              </div>
+              <div class="report-auto-toggle">
+                <label class="toggle-switch">
+                  <input type="checkbox" class="schedule-toggle" data-sched-id="sched-daily" checked>
+                  <span class="toggle-slider"></span>
+                </label>
+                <span class="toggle-label">자동 생성 활성화</span>
+              </div>
+            </div>
+
+            <!-- Weekly Report Card -->
+            <div class="report-card">
+              <div class="report-card-header">
+                <span class="report-icon">📊</span>
+                <div>
+                  <h3 class="report-card-title">주간 성과 종합 리포트</h3>
+                  <span class="report-freq">매주 월요일 09:00 KST 발간</span>
+                </div>
+              </div>
+              <p class="report-desc">최근 7일간의 지점별 매출 랭킹, 주간 폐기율 추이 및 카테고리별 마진 종합 성과 분석</p>
+              <div class="report-meta">
+                <span>대상: 총괄 본부, SCM팀</span>
+                <span>범위: 최근 7일간</span>
+              </div>
+              <div class="report-card-actions">
+                <button type="button" class="button button-small button-secondary preview-report-btn" data-type="weekly">미리보기</button>
+                <button type="button" class="button button-small button-primary generate-report-btn" data-type="weekly">즉시 다운로드 (.xlsx)</button>
+              </div>
+              <div class="report-auto-toggle">
+                <label class="toggle-switch">
+                  <input type="checkbox" class="schedule-toggle" data-sched-id="sched-weekly" checked>
+                  <span class="toggle-slider"></span>
+                </label>
+                <span class="toggle-label">자동 생성 활성화</span>
+              </div>
+            </div>
+
+            <!-- Monthly Report Card -->
+            <div class="report-card">
+              <div class="report-card-header">
+                <span class="report-icon">📈</span>
+                <div>
+                  <h3 class="report-card-title">월간 결산 분석 리포트</h3>
+                  <span class="report-freq">매월 1일 09:00 KST 발간</span>
+                </div>
+              </div>
+              <p class="report-desc">최근 30일간의 월간 누적 총매출, 할인액 차감 순매출, 목표 수율 대비 결산 재무 보고서</p>
+              <div class="report-meta">
+                <span>대상: 임원진, 재무팀</span>
+                <span>범위: 최근 30일간</span>
+              </div>
+              <div class="report-card-actions">
+                <button type="button" class="button button-small button-secondary preview-report-btn" data-type="monthly">미리보기</button>
+                <button type="button" class="button button-small button-primary generate-report-btn" data-type="monthly">즉시 다운로드 (.xlsx)</button>
+              </div>
+              <div class="report-auto-toggle">
+                <label class="toggle-switch">
+                  <input type="checkbox" class="schedule-toggle" data-sched-id="sched-monthly" checked>
+                  <span class="toggle-slider"></span>
+                </label>
+                <span class="toggle-label">자동 생성 활성화</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 4. Grafana 임베드 탭 -->
+      <div id="tab-grafana" class="main-tab-content" style="display: none;">
+        <section class="section-heading compact grafana-embed-heading" aria-labelledby="grafana-section-title">
+          <div>
+            <p class="eyebrow">GRAFANA EMBED</p>
+            <h2 id="grafana-section-title">Grafana 관제 대시보드</h2>
+            <p>admin 세션으로 SSO 인증된 Grafana 대시보드를 콘솔 안에 표시합니다. 수정은 Grafana 전체 화면에서 하세요.</p>
+          </div>
+          <a id="grafana-open-external" class="button button-ghost button-small" href="/grafana/d/pos-scm-overview/overview?orgId=1" target="_blank" rel="noopener">새 창에서 열기</a>
+        </section>
+
+        <div class="grafana-dash-tabs" role="tablist" aria-label="Grafana 대시보드 선택">
+          <button type="button" class="grafana-dash-btn active" data-uid="pos-scm-overview" data-slug="overview" role="tab" aria-selected="true">통합 관제</button>
+          <button type="button" class="grafana-dash-btn" data-uid="pos-scm-sales" data-slug="sales" role="tab" aria-selected="false">매출</button>
+          <button type="button" class="grafana-dash-btn" data-uid="pos-scm-production" data-slug="production" role="tab" aria-selected="false">생산·수율</button>
+          <button type="button" class="grafana-dash-btn" data-uid="pos-scm-discounts" data-slug="discounts" role="tab" aria-selected="false">할인·프로모션</button>
+          <button type="button" class="grafana-dash-btn" data-uid="pos-scm-operations" data-slug="operations" role="tab" aria-selected="false">파이프라인 운영</button>
         </div>
-        <div class="panel table-panel">
-          <div id="history-loading" class="skeleton-list" aria-label="이력 불러오는 중">
-            <span></span><span></span><span></span>
-          </div>
-          <div id="history-empty" class="empty-state" hidden>
-            <span aria-hidden="true">📭</span>
-            <strong>선택한 조건에 해당하는 재수집 실행 이력이 없습니다.</strong>
-            <p>상단 제어판에서 새로운 재수집 작업을 등록해 주세요.</p>
-          </div>
-          <div id="history-table-wrap" class="table-wrap" hidden>
-            <table>
-              <thead><tr>
-                <th scope="col">작업</th><th scope="col">요청 범위</th><th scope="col">상태</th>
-                <th scope="col">수신</th><th scope="col">신규</th><th scope="col">갱신</th>
-                <th scope="col">동일</th><th scope="col">격리</th><th scope="col">실패</th><th scope="col">작업</th>
-              </tr></thead>
-              <tbody id="history-body"></tbody>
-            </table>
-          </div>
-          <nav class="history-pagination" aria-label="재수집 실행 이력 페이지">
-            <button id="history-previous" class="button button-secondary button-small" type="button">이전 페이지</button>
-            <span id="history-page-status" class="page-status" aria-live="polite">1 / 1 페이지</span>
-            <button id="history-next" class="button button-secondary button-small" type="button">다음 페이지</button>
-          </nav>
+
+        <div class="grafana-embed-frame-wrap">
+          <iframe
+            id="grafana-embed-frame"
+            class="grafana-embed-frame"
+            title="Grafana 대시보드"
+            loading="lazy"
+            referrerpolicy="same-origin"
+            allow="fullscreen"
+          ></iframe>
         </div>
-      </section>
+      </div>
     </main>
   </div>
 
@@ -223,6 +489,6 @@
     </section>
   </div>
 
-  <script src="/admin/app.js" defer></script>
+  <script src="/admin/app.js?v=2" defer></script>
 </body>
 </html>

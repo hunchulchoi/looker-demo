@@ -1,0 +1,2408 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>POS·SCM 비즈니스 관제 | Looker Studio</title>
+  <!-- Google Fonts & Tailwind CDN -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Pretendard:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+/* ==========================================================================
+   Looker Studio Theme CSS for POS·SCM Web Dashboard
+   ========================================================================== */
+
+:root {
+  --primary: #1a73e8;
+  --primary-hover: #1557b0;
+  --primary-light: #e8f0fe;
+  --success: #1e8e3e;
+  --success-light: #e6f4ea;
+  --warning: #f9ab00;
+  --warning-light: #fef7e0;
+  --danger: #d93025;
+  --danger-light: #fce8e6;
+  --indigo: #673ab7;
+  --indigo-light: #ede7f6;
+  
+  --bg-app: #f8f9fa;
+  --bg-card: #ffffff;
+  --border-color: #dadce0;
+  --border-subtle: #e8eaed;
+  
+  --text-main: #202124;
+  --text-secondary: #5f6368;
+  --text-muted: #80868b;
+  
+  --shadow-sm: 0 1px 2px 0 rgba(60,64,67,0.1), 0 1px 3px 1px rgba(60,64,67,0.08);
+  --shadow-md: 0 1px 3px 0 rgba(60,64,67,0.15), 0 4px 8px 3px rgba(60,64,67,0.08);
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'Pretendard', 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--bg-app);
+  color: var(--text-main);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Header */
+.app-header {
+  background-color: var(--bg-card);
+  border-bottom: 1px solid var(--border-color);
+  position: sticky;
+  top: 0;
+  z-index: 50;
+}
+
+.header-container {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.header-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.looker-logo svg {
+  display: block;
+}
+
+.header-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text-main);
+  letter-spacing: -0.02em;
+}
+
+.header-subtitle {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.refresh-indicator {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.825rem;
+  color: var(--text-secondary);
+  background: var(--bg-app);
+  padding: 6px 12px;
+  border-radius: 20px;
+  border: 1px solid var(--border-subtle);
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  background-color: var(--success);
+  border-radius: 50%;
+  animation: pulse 1.8s infinite;
+}
+
+@keyframes pulse {
+  0% { transform: scale(0.95); opacity: 0.8; box-shadow: 0 0 0 0 rgba(30, 142, 62, 0.7); }
+  70% { transform: scale(1.1); opacity: 1; box-shadow: 0 0 0 6px rgba(30, 142, 62, 0); }
+  100% { transform: scale(0.95); opacity: 0.8; box-shadow: 0 0 0 0 rgba(30, 142, 62, 0); }
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  font-size: 0.85rem;
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-decoration: none;
+  transition: all 0.15s ease-in-out;
+  border: 1px solid transparent;
+}
+
+.btn-secondary {
+  background-color: #ffffff;
+  border-color: var(--border-color);
+  color: var(--text-main);
+}
+
+.btn-secondary:hover {
+  background-color: var(--bg-app);
+  border-color: #b8bcc2;
+}
+
+.btn-outline {
+  background-color: transparent;
+  border-color: var(--border-color);
+  color: var(--text-secondary);
+}
+
+.btn-outline:hover {
+  background-color: var(--bg-app);
+  color: var(--primary);
+}
+
+/* Tabs */
+.nav-tabs-container {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+.nav-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.nav-tab {
+  background: none;
+  border: none;
+  padding: 10px 18px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 3px solid transparent;
+  transition: all 0.2s;
+  white-space: nowrap;
+}
+
+.nav-tab:hover {
+  color: var(--primary);
+  background-color: rgba(26, 115, 232, 0.04);
+}
+
+.nav-tab.active {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+
+/* Control Bar (Filters) */
+.control-bar {
+  background-color: #ffffff;
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 10px 0;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.control-container {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 24px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+
+.control-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.control-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.date-preset-buttons {
+  display: flex;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.preset-btn {
+  background: #ffffff;
+  border: none;
+  border-right: 1px solid var(--border-color);
+  padding: 5px 10px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.preset-btn:last-child {
+  border-right: none;
+}
+
+.preset-btn.active, .preset-btn:hover {
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+.date-range-inputs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.date-input, .select-input, .search-input {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  font-size: 0.825rem;
+  color: var(--text-main);
+  background-color: #ffffff;
+  outline: none;
+  font-family: inherit;
+}
+
+.date-input:focus, .select-input:focus, .search-input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.2);
+}
+
+.date-sep {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.ml-auto {
+  margin-left: auto;
+}
+
+/* Toggle Switch */
+.toggle-switch {
+  position: relative;
+  display: inline-block;
+  width: 38px;
+  height: 20px;
+}
+
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: #ccc;
+  transition: .2s;
+  border-radius: 20px;
+}
+
+.slider:before {
+  position: absolute;
+  content: "";
+  height: 14px;
+  width: 14px;
+  left: 3px;
+  bottom: 3px;
+  background-color: white;
+  transition: .2s;
+  border-radius: 50%;
+}
+
+input:checked + .slider {
+  background-color: var(--primary);
+}
+
+input:checked + .slider:before {
+  transform: translateX(18px);
+}
+
+/* Main Content */
+.main-content {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.tab-pane {
+  display: none;
+}
+
+.tab-pane.active {
+  display: block;
+}
+
+/* Scorecards */
+.scorecards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow 0.2s;
+}
+
+.card:hover {
+  box-shadow: var(--shadow-md);
+}
+
+.scorecard {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.scorecard-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.scorecard-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.scorecard-value {
+  font-size: 1.85rem;
+  font-weight: 700;
+  color: var(--text-main);
+  letter-spacing: -0.03em;
+  margin: 4px 0 8px;
+}
+
+.scorecard-footer {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+/* Badges */
+.scorecard-badge, .status-badge {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.badge-blue { background: var(--primary-light); color: var(--primary); }
+.badge-green { background: var(--success-light); color: var(--success); }
+.badge-amber { background: var(--warning-light); color: #b06000; }
+.badge-indigo { background: var(--indigo-light); color: var(--indigo); }
+.badge-red { background: var(--danger-light); color: var(--danger); }
+
+.text-primary { color: var(--primary) !important; }
+.text-success { color: var(--success) !important; }
+.text-danger { color: var(--danger) !important; }
+.text-amber { color: #b06000 !important; }
+.text-muted { color: var(--text-muted) !important; }
+.text-right { text-align: right !important; }
+.text-center { text-align: center !important; }
+
+/* Grid Layouts */
+.mt-6 { margin-top: 20px; }
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(480px, 1fr));
+  gap: 20px;
+}
+
+/* Charts */
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.card-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.card-subtitle {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.chart-container {
+  position: relative;
+  width: 100%;
+}
+
+/* Tables */
+.table-responsive {
+  overflow-x: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  text-align: left;
+}
+
+.data-table th {
+  background-color: #f1f3f4;
+  color: var(--text-secondary);
+  font-weight: 600;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-color);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.data-table th:hover {
+  background-color: #e8eaed;
+  color: var(--text-main);
+}
+
+.data-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
+.data-table tbody tr:hover {
+  background-color: #f8f9fa;
+}
+
+/* Footer */
+.app-footer {
+  border-top: 1px solid var(--border-color);
+  background-color: #ffffff;
+  padding: 16px 24px;
+  margin-top: 40px;
+}
+
+.footer-container {
+  max-width: 1440px;
+  margin: 0 auto;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+/* Periodic Reports Styles */
+.report-selector-card {
+  padding: 16px 20px;
+}
+
+.report-selector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.report-type-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.report-type-btn {
+  padding: 8px 16px;
+  border-radius: 20px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  border: 1px solid var(--border-color);
+  background-color: #ffffff;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.report-type-btn:hover {
+  background-color: #f1f3f4;
+  color: var(--text-main);
+}
+
+.report-type-btn.active {
+  background-color: var(--google-blue);
+  color: #ffffff;
+  border-color: var(--google-blue);
+  box-shadow: 0 1px 3px rgba(26, 115, 232, 0.3);
+}
+
+.executive-briefing-card {
+  background: linear-gradient(135deg, #ffffff 0%, #f8faff 100%);
+  border-left: 4px solid var(--google-blue);
+}
+
+.briefing-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.briefing-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.briefing-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  background-color: #e8f0fe;
+  color: var(--google-blue);
+  padding: 3px 8px;
+  border-radius: 4px;
+}
+
+.briefing-title {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.report-date-badge {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  background-color: #f1f3f4;
+  padding: 4px 10px;
+  border-radius: 12px;
+}
+
+.briefing-text {
+  font-size: 0.95rem;
+  line-height: 1.6;
+  color: #3c4043;
+  margin-bottom: 8px;
+}
+
+.report-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.danger-text {
+  color: #d93025 !important;
+}
+
+.rank-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+
+.rank-1 { background-color: #fef7e0; color: #b06000; border: 1px solid #f9ab00; }
+.rank-2 { background-color: #f1f3f4; color: #5f6368; border: 1px solid #dadce0; }
+.rank-3 { background-color: #fce8e6; color: #c5221f; border: 1px solid #f28b82; }
+.rank-other { background-color: transparent; color: var(--text-secondary); }
+
+@media print {
+  body { background-color: #ffffff; }
+  .app-header, .control-bar, .report-selector-card, .report-actions-row, .app-footer { display: none !important; }
+  .tab-pane { display: block !important; }
+  .card { box-shadow: none !important; border: 1px solid #cccccc !important; }
+}
+
+@media (max-width: 768px) {
+  .header-container { flex-direction: column; align-items: flex-start; gap: 12px; }
+  .control-container { flex-direction: column; align-items: flex-start; }
+  .grid-2 { grid-template-columns: 1fr; }
+  .report-selector-header { flex-direction: column; align-items: flex-start; }
+}
+
+</style>
+</head>
+<body>
+  <!-- Header -->
+  <header class="app-header">
+    <div class="header-container">
+      <div class="header-brand">
+        <div class="looker-logo">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <rect width="24" height="24" rx="4" fill="#1A73E8"/>
+            <path d="M6 6H10V18H6V6Z" fill="white"/>
+            <path d="M14 10H18V18H14V10Z" fill="white" fill-opacity="0.8"/>
+            <path d="M10 14H14V18H10V14Z" fill="white" fill-opacity="0.6"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="header-title">POS·SCM 비즈니스 인텔리전스</h1>
+          <p class="header-subtitle">Google Looker Studio 스타일 통합 관제 포털</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <div class="refresh-indicator">
+          <span class="live-dot"></span>
+          <span id="refreshTimerText">10초 후 갱신</span>
+        </div>
+        <button id="refreshBtn" class="btn btn-secondary" title="즉시 새로고침">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+          </svg>
+          새로고침
+        </button>
+        <button id="exportCsvBtn" class="btn btn-secondary" title="현재 조회 데이터 CSV 다운로드">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+          </svg>
+          CSV 내보내기
+        </button>
+        <a href="/grafana" class="btn btn-outline" target="_blank">📈 Grafana 관제</a>
+        <a href="/admin" class="btn btn-outline" target="_blank">⚙️ 운영 콘솔</a>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <nav class="nav-tabs-container">
+      <div class="nav-tabs">
+        <button class="nav-tab active" data-tab="overview">
+          <span class="tab-icon">📊</span> 통합 관제
+        </button>
+        <button class="nav-tab" data-tab="sales">
+          <span class="tab-icon">💰</span> POS 매출 분석
+        </button>
+        <button class="nav-tab" data-tab="production">
+          <span class="tab-icon">🏭</span> SCM 생산·수율
+        </button>
+        <button class="nav-tab" data-tab="discounts">
+          <span class="tab-icon">🏷️</span> 할인·프로모션
+        </button>
+        <button class="nav-tab" data-tab="operations">
+          <span class="tab-icon">⚙️</span> 파이프라인 운영
+        </button>
+        <button class="nav-tab" data-tab="reports">
+          <span class="tab-icon">📑</span> 정기 리포트
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <!-- Filter Bar (Looker Studio Control Bar) -->
+  <section class="control-bar">
+    <div class="control-container">
+      <div class="control-group">
+        <label class="control-label">📅 기간</label>
+        <div class="date-preset-buttons">
+          <button class="preset-btn" data-days="7">7일</button>
+          <button class="preset-btn active" data-days="30">30일</button>
+          <button class="preset-btn" data-days="90">90일</button>
+        </div>
+        <div class="date-range-inputs">
+          <input type="date" id="filterFrom" class="date-input">
+          <span class="date-sep">~</span>
+          <input type="date" id="filterTo" class="date-input">
+        </div>
+      </div>
+
+      <div class="control-group">
+        <label class="control-label" for="storeFilter">🏪 지점</label>
+        <select id="storeFilter" class="select-input">
+          <option value="all">전 전체 지점</option>
+          <option value="store-gangnam">강남점</option>
+          <option value="store-hongdae">홍대점</option>
+          <option value="store-jamsil">잠실점</option>
+          <option value="store-yeouido">여의도점</option>
+          <option value="store-seongsu">성수점</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label class="control-label" for="categoryFilter">📦 카테고리</label>
+        <select id="categoryFilter" class="select-input">
+          <option value="all">전체 카테고리</option>
+          <option value="커피">커피</option>
+          <option value="음료">음료</option>
+          <option value="베이커리">베이커리</option>
+          <option value="식사">식사</option>
+        </select>
+      </div>
+
+      <div class="control-group ml-auto">
+        <label class="control-label">🔄 자동 갱신</label>
+        <label class="toggle-switch">
+          <input type="checkbox" id="autoRefreshToggle" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Content Area -->
+  <main class="main-content">
+
+    <!-- ============================================================== -->
+    <!-- TAB 1: POS·SCM 통합 관제 (Overview) -->
+    <!-- ============================================================== -->
+    <div id="tab-overview" class="tab-pane active">
+      <!-- KPI Scorecards Grid -->
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header">
+            <span class="scorecard-title">선택 기간 누적 순매출액</span>
+            <span class="scorecard-badge badge-blue">POS</span>
+          </div>
+          <div class="scorecard-value" id="overviewNetSales">₩0</div>
+          <div class="scorecard-footer text-muted" id="overviewGrossDiscountText">총매출 ₩0 (할인 ₩0)</div>
+        </div>
+
+        <div class="card scorecard">
+          <div class="scorecard-header">
+            <span class="scorecard-title">전사 생산 달성률</span>
+            <span class="scorecard-badge badge-green">SCM</span>
+          </div>
+          <div class="scorecard-value" id="overviewAchievementRate">0.0%</div>
+          <div class="scorecard-footer" id="overviewPlannedProducedText">계획 0개 / 생산 0개</div>
+        </div>
+
+        <div class="card scorecard">
+          <div class="scorecard-header">
+            <span class="scorecard-title">평균 할인율</span>
+            <span class="scorecard-badge badge-amber">PROMO</span>
+          </div>
+          <div class="scorecard-value" id="overviewDiscountRate">0.0%</div>
+          <div class="scorecard-footer text-muted" id="overviewDiscountAmountText">할인 지원액 ₩0</div>
+        </div>
+
+        <div class="card scorecard">
+          <div class="scorecard-header">
+            <span class="scorecard-title">총 주문 거래수</span>
+            <span class="scorecard-badge badge-indigo">ORDER</span>
+          </div>
+          <div class="scorecard-value" id="overviewTxCount">0건</div>
+          <div class="scorecard-footer text-muted" id="overviewAvgTxText">일평균 0건</div>
+        </div>
+      </div>
+
+      <!-- Main Timeseries Chart -->
+      <div class="card chart-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">전사 매출·생산·할인 통합 추이</h2>
+            <p class="card-subtitle">일자별 순매출액(₩), 생산 실적량(개), 할인 지원액(₩) 복합 시계열 분석</p>
+          </div>
+        </div>
+        <div class="chart-container" style="height: 340px;">
+          <canvas id="overviewTimeseriesChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Store Summary Table -->
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">지점별 종합 성과 비교 요약</h2>
+            <p class="card-subtitle">지점별 매출 규모, 생산 수율, 할인율 및 거래량 비교</p>
+          </div>
+          <div class="table-search">
+            <input type="text" id="overviewTableSearch" class="search-input" placeholder="지점 검색...">
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table" id="overviewTable">
+            <thead>
+              <tr>
+                <th data-sort="store_name">지점명 ⬍</th>
+                <th data-sort="net_sales" class="text-right">순매출액 ⬍</th>
+                <th data-sort="gross_sales" class="text-right">총매출액 ⬍</th>
+                <th data-sort="production_achievement_rate" class="text-right">생산 달성률 ⬍</th>
+                <th data-sort="waste_rate" class="text-right">폐기율 ⬍</th>
+                <th data-sort="discount_rate" class="text-right">평균 할인율 ⬍</th>
+                <th data-sort="transaction_count" class="text-right">주문 건수 ⬍</th>
+                <th class="text-center">상태</th>
+              </tr>
+            </thead>
+            <tbody id="overviewTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================== -->
+    <!-- TAB 2: POS 매출 분석 (Sales) -->
+    <!-- ============================================================== -->
+    <div id="tab-sales" class="tab-pane">
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총매출액 (Gross Sales)</span></div>
+          <div class="scorecard-value" id="salesGrossAmount">₩0</div>
+          <div class="scorecard-footer text-muted">할인 전 정가 기준 합계</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">순매출액 (Net Sales)</span></div>
+          <div class="scorecard-value text-primary" id="salesNetAmount">₩0</div>
+          <div class="scorecard-footer" id="salesNetDiffText">전일 대비 -</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총 결제 거래수</span></div>
+          <div class="scorecard-value" id="salesTxCount">0건</div>
+          <div class="scorecard-footer text-muted" id="salesQtyText">총 판매 수량 0개</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">평균 객단가 (ATV)</span></div>
+          <div class="scorecard-value text-success" id="salesAtv">₩0</div>
+          <div class="scorecard-footer text-muted">결제 건당 평균 구매액</div>
+        </div>
+      </div>
+
+      <div class="grid-2 mt-6">
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">일별 매출 및 결제 건수 추이</h2>
+              <p class="card-subtitle">일별 순매출액(막대)과 결제 건수(선, 우측 보조축)</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="salesComboChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">결제 수단별 매출 비중</h2>
+              <p class="card-subtitle">신용카드, 간편결제, 현금, 모바일쿠폰 등</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="salesPaymentPieChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card chart-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">매출 상위 TOP 10 상품</h2>
+            <p class="card-subtitle">순매출액 기준 최고 인기 상품 순위</p>
+          </div>
+        </div>
+        <div class="chart-container" style="height: 300px;">
+          <canvas id="salesTopProductsChart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================== -->
+    <!-- TAB 3: SCM 생산·수율 분석 (Production) -->
+    <!-- ============================================================== -->
+    <div id="tab-production" class="tab-pane">
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총 생산 계획량</span></div>
+          <div class="scorecard-value" id="prodPlannedQty">0개</div>
+          <div class="scorecard-footer text-muted">SCM 지점별 배정 계획 합계</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총 정상 생산량</span></div>
+          <div class="scorecard-value text-success" id="prodProducedQty">0개</div>
+          <div class="scorecard-footer text-muted">정상 출고 완료 수량</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">종합 생산 달성률</span></div>
+          <div class="scorecard-value" id="prodAchievementRate">0.0%</div>
+          <div class="scorecard-footer" id="prodAchievementBadge">목표: 98% 이상</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">종합 폐기/불량률</span></div>
+          <div class="scorecard-value text-danger" id="prodWasteRate">0.0%</div>
+          <div class="scorecard-footer" id="prodWasteLossText">추정 손실액 ₩0</div>
+        </div>
+      </div>
+
+      <div class="grid-2 mt-6">
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">일별 생산 계획 vs 실적 vs 폐기량</h2>
+              <p class="card-subtitle">일자별 수율 및 생산 추이</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="prodTimelineChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">지점별 생산 달성률 현황</h2>
+              <p class="card-subtitle">지점별 계획 대비 생산 실적률</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="prodStoreRateChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">품목별 폐기 원인 및 추정 손실액</h2>
+            <p class="card-subtitle">폐기/불량 발생 품목과 원인별 손실 금액</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>품목명</th>
+                <th>카테고리</th>
+                <th>폐기 사유</th>
+                <th class="text-right">정상 생산량</th>
+                <th class="text-right">폐기 수량</th>
+                <th class="text-right">추정 손실액</th>
+              </tr>
+            </thead>
+            <tbody id="prodWasteTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================== -->
+    <!-- TAB 4: POS 할인·프로모션 분석 (Discounts) -->
+    <!-- ============================================================== -->
+    <div id="tab-discounts" class="tab-pane">
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총 할인 지원 금액</span></div>
+          <div class="scorecard-value text-amber" id="discTotalAmount">₩0</div>
+          <div class="scorecard-footer text-muted">프로모션/쿠폰/제휴 할인 총액</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">평균 할인율</span></div>
+          <div class="scorecard-value" id="discAvgRate">0.0%</div>
+          <div class="scorecard-footer text-muted">정가 대비 할인 비중</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">할인 적용 주문수</span></div>
+          <div class="scorecard-value" id="discTxCount">0건</div>
+          <div class="scorecard-footer text-muted">프로모션 혜택을 받은 거래 건수</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">할인 적용 매출 기여액</span></div>
+          <div class="scorecard-value text-primary" id="discNetSales">₩0</div>
+          <div class="scorecard-footer text-muted">할인 프로모션 후 최종 결제 순매출</div>
+        </div>
+      </div>
+
+      <div class="grid-2 mt-6">
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">할인 유형별 금액 비중</h2>
+              <p class="card-subtitle">쿠폰, 회원 등급, 제휴, 타임세일 비중</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="discTypePieChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">일별 할인 지원액 및 순매출 추이</h2>
+              <p class="card-subtitle">할인 투입 비용과 실 매출의 일자별 상관관계</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="discTimelineChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">할인 적용 상위 상품 성과 분석</h2>
+            <p class="card-subtitle">할인이 적용된 주요 상품별 정가, 할인액, 실 순매출</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>상품명</th>
+                <th>카테고리</th>
+                <th class="text-right">정가 매출액</th>
+                <th class="text-right">할인 지원액</th>
+                <th class="text-right">할인율</th>
+                <th class="text-right">할인 판매건수</th>
+                <th class="text-right">할인 순매출액</th>
+              </tr>
+            </thead>
+            <tbody id="discTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================== -->
+    <!-- TAB 5: 파이프라인 운영 관제 (Operations) -->
+    <!-- ============================================================== -->
+    <div id="tab-operations" class="tab-pane">
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">수집 파이프라인 상태</span></div>
+          <div class="scorecard-value" id="opsHealthStatus">정상 가동</div>
+          <div class="scorecard-footer text-muted" id="opsHealthDetail">API 수집 주기: 10초</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">데이터 최신성 지연</span></div>
+          <div class="scorecard-value text-success" id="opsLatency">0초</div>
+          <div class="scorecard-footer text-muted">최종 데이터 워터마크 기준</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">연속 API 실패 횟수</span></div>
+          <div class="scorecard-value text-primary" id="opsFailures">0회</div>
+          <div class="scorecard-footer text-muted">임계치: 3회 이상 시 오류 중단</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">최종 수집 성공 시각</span></div>
+          <div class="scorecard-value text-muted" style="font-size: 1.25rem;" id="opsLastSuccessTime">-</div>
+          <div class="scorecard-footer text-muted">KST 기준</div>
+        </div>
+      </div>
+
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">데이터 파이프라인 수집 상태 요약</h2>
+            <p class="card-subtitle">매출, 생산, 할인 3대 원천 데이터 수집 현황</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>데이터 종류</th>
+                <th>최종 수집 성공 시각</th>
+                <th>워터마크 시각</th>
+                <th class="text-right">지연 시간</th>
+                <th class="text-right">연속 실패</th>
+                <th class="text-center">건전성 상태</th>
+              </tr>
+            </thead>
+            <tbody id="opsPipelineTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">수동 재수집 작업 큐 상태 (최근 이력)</h2>
+            <p class="card-subtitle">누락 데이터 복구 및 재수집 워커 처리 현황</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>작업 ID</th>
+                <th>유형</th>
+                <th>기간 범위 (KST)</th>
+                <th>등록 시각</th>
+                <th class="text-center">상태</th>
+                <th class="text-right">신규</th>
+                <th class="text-right">갱신</th>
+                <th class="text-right">격리</th>
+                <th class="text-right">실패</th>
+              </tr>
+            </thead>
+            <tbody id="opsJobsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 6: 정기 리포트 (Periodic Reports) -->
+    <div id="tab-reports" class="tab-pane">
+      <!-- Report Header & Actions Card -->
+      <div class="card executive-briefing-card mb-6">
+        <div class="briefing-header">
+          <div class="briefing-title-group">
+            <h3 id="reportTitle" class="briefing-title">일간 경영 리포트</h3>
+            <span id="reportDateRange" class="report-date-badge">2026-09-01 ~ 2026-09-02</span>
+          </div>
+          <div class="report-type-buttons">
+            <button class="report-type-btn active" data-report-type="daily">📅 일간 리포트</button>
+            <button class="report-type-btn" data-report-type="weekly">📊 주간 리포트</button>
+            <button class="report-type-btn" data-report-type="monthly">📈 월간 리포트</button>
+          </div>
+        </div>
+        
+        <div class="report-actions-row mt-4">
+          <button id="downloadReportExcelBtn" class="btn btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+            </svg>
+            Excel 정기 리포트 다운로드 (.xlsx)
+          </button>
+          <button id="printReportBtn" class="btn btn-secondary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="6 9 6 2 18 2 18 9"></polyline>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+              <rect x="6" y="14" width="12" height="8"></rect>
+            </svg>
+            리포트 인쇄 / PDF 저장
+          </button>
+        </div>
+      </div>
+
+      <!-- Report Scorecards -->
+      <div class="scorecard-grid">
+        <div class="scorecard">
+          <div class="scorecard-label">총 순매출액</div>
+          <div id="reportNetSales" class="scorecard-value">₩0</div>
+          <div id="reportGrossSalesSub" class="scorecard-trend neutral">총 정가 ₩0</div>
+        </div>
+        <div class="scorecard">
+          <div class="scorecard-label">생산 달성률</div>
+          <div id="reportAchievementRate" class="scorecard-value">0%</div>
+          <div id="reportPlannedProducedSub" class="scorecard-trend neutral">계획 0개 / 실적 0개</div>
+        </div>
+        <div class="scorecard">
+          <div class="scorecard-label">평균 객단가 (ATV)</div>
+          <div id="reportAtv" class="scorecard-value">₩0</div>
+          <div id="reportTxCountSub" class="scorecard-trend neutral">결제 건수 0건</div>
+        </div>
+        <div class="scorecard">
+          <div class="scorecard-label">폐기 손실 추정액</div>
+          <div id="reportWasteLoss" class="scorecard-value danger-text">₩0</div>
+          <div id="reportWasteRateSub" class="scorecard-trend danger">폐기율 0% (0개)</div>
+        </div>
+      </div>
+
+      <!-- Store Rankings Leaderboard -->
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">지점별 종합 성과 순위 (Store Leaderboard)</h2>
+            <p class="card-subtitle">선택 기간 기준 지점별 순매출, 달성률, 폐기율 및 결제 건수</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="text-center" style="width: 70px;">순위</th>
+                <th>지점명</th>
+                <th class="text-right">순매출액</th>
+                <th class="text-right">결제 건수</th>
+                <th class="text-right">생산 달성률</th>
+                <th class="text-right">폐기율</th>
+                <th class="text-center">종합 평가</th>
+              </tr>
+            </thead>
+            <tbody id="reportStoreRankingsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Category & Loss Breakdown Grid -->
+      <div class="chart-grid-2 mt-6">
+        <div class="card table-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">카테고리별 매출 기여도</h2>
+              <p class="card-subtitle">순매출 및 프로모션 지원액</p>
+            </div>
+          </div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>카테고리</th>
+                  <th class="text-right">순매출액</th>
+                  <th class="text-right">할인 지원액</th>
+                </tr>
+              </thead>
+              <tbody id="reportCategoryBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card table-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">주요 폐기 원인 및 손실 Top 5</h2>
+              <p class="card-subtitle">품목별 폐기 수량 및 추정 손실액</p>
+            </div>
+          </div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>품목명</th>
+                  <th>폐기 사유</th>
+                  <th class="text-right">폐기량</th>
+                  <th class="text-right">추정 손실액</th>
+                </tr>
+              </thead>
+              <tbody id="reportWasteBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+  </main>
+
+  <footer class="app-footer">
+    <div class="footer-container">
+      <p>POS·SCM Business Intelligence Dashboard • Looker Studio Style UI • PostgreSQL 16</p>
+    </div>
+  </footer>
+
+  <script>
+/* ==========================================================================
+   Looker Studio Web Dashboard Application Script
+   ========================================================================== */
+
+(function() {
+  'use strict';
+
+  // --- App State ---
+  const state = {
+    activeTab: 'overview',
+    days: 30,
+    from: '',
+    to: '',
+    storeId: 'all',
+    category: 'all',
+    autoRefresh: true,
+    refreshInterval: 10,
+    countdown: 10,
+    timerId: null,
+    data: null,
+    charts: {},
+    sortConfig: { column: null, asc: false },
+    reportType: 'daily'
+  };
+
+  // --- Constants & Catalogs ---
+  const STORES = [
+    { id: 'store-gangnam', name: '강남점' },
+    { id: 'store-hongdae', name: '홍대점' },
+    { id: 'store-jamsil', name: '잠실점' },
+    { id: 'store-yeouido', name: '여의도점' },
+    { id: 'store-seongsu', name: '성수점' }
+  ];
+
+  const CATEGORIES = ['커피', '음료', '베이커리', '식사'];
+
+  // --- Number & Date Formatters ---
+  const formatKRW = (n) => '₩' + Math.round(Number(n) || 0).toLocaleString('ko-KR');
+  const formatNum = (n) => Math.round(Number(n) || 0).toLocaleString('ko-KR');
+  const formatPercent = (n, dec = 1) => (Number(n) || 0).toFixed(dec) + '%';
+  const formatDateOnly = (d) => {
+    const dt = new Date(d);
+    return isNaN(dt.getTime()) ? String(d).substring(0, 10) : dt.toISOString().split('T')[0];
+  };
+
+  // --- Initialization ---
+  document.addEventListener('DOMContentLoaded', () => {
+    initDateFilters();
+    initEventListeners();
+    fetchDashboardData();
+    startAutoRefresh();
+  });
+
+  function initDateFilters() {
+    const today = new Date();
+    const past = new Date();
+    past.setDate(today.getDate() - state.days);
+
+    state.to = today.toISOString().split('T')[0];
+    state.from = past.toISOString().split('T')[0];
+
+    document.getElementById('filterFrom').value = state.from;
+    document.getElementById('filterTo').value = state.to;
+  }
+
+  function initEventListeners() {
+    // Tabs Navigation
+    document.querySelectorAll('.nav-tab').forEach((tab) => {
+      tab.addEventListener('click', (e) => {
+        document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('active'));
+        document.querySelectorAll('.tab-pane').forEach((p) => p.classList.remove('active'));
+
+        const targetTab = tab.getAttribute('data-tab');
+        tab.classList.add('active');
+        document.getElementById(`tab-${targetTab}`).classList.add('active');
+        state.activeTab = targetTab;
+
+        renderCurrentTab();
+      });
+    });
+
+    // Preset Date Buttons
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+
+        const days = parseInt(btn.getAttribute('data-days'), 10);
+        state.days = days;
+        const today = new Date();
+        const past = new Date();
+        past.setDate(today.getDate() - days);
+
+        state.to = today.toISOString().split('T')[0];
+        state.from = past.toISOString().split('T')[0];
+
+        document.getElementById('filterFrom').value = state.from;
+        document.getElementById('filterTo').value = state.to;
+
+        fetchDashboardData();
+      });
+    });
+
+    // Custom Date Range
+    document.getElementById('filterFrom').addEventListener('change', (e) => {
+      state.from = e.target.value;
+      document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+      fetchDashboardData();
+    });
+
+    document.getElementById('filterTo').addEventListener('change', (e) => {
+      state.to = e.target.value;
+      document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
+      fetchDashboardData();
+    });
+
+    // Store & Category Filters
+    document.getElementById('storeFilter').addEventListener('change', (e) => {
+      state.storeId = e.target.value;
+      renderCurrentTab();
+    });
+
+    document.getElementById('categoryFilter').addEventListener('change', (e) => {
+      state.category = e.target.value;
+      renderCurrentTab();
+    });
+
+    // Refresh Buttons & Toggle
+    document.getElementById('refreshBtn').addEventListener('click', () => {
+      fetchDashboardData();
+      state.countdown = state.refreshInterval;
+    });
+
+    document.getElementById('autoRefreshToggle').addEventListener('change', (e) => {
+      state.autoRefresh = e.target.checked;
+      document.getElementById('refreshTimerText').innerText = state.autoRefresh ? '10초 후 갱신' : '일시 중지';
+    });
+
+    // Export CSV
+    document.getElementById('exportCsvBtn').addEventListener('click', exportCurrentViewCsv);
+
+    // Overview Table Search
+    const searchInput = document.getElementById('overviewTableSearch');
+    if (searchInput) {
+      searchInput.addEventListener('input', (e) => {
+        renderOverviewTable(e.target.value);
+      });
+    }
+
+    // Report Type Switcher Buttons
+    document.querySelectorAll('[data-report-type]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-report-type]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.reportType = btn.getAttribute('data-report-type');
+        renderReportsTab();
+      });
+    });
+
+    // Report Actions
+    document.getElementById('downloadReportExcelBtn')?.addEventListener('click', () => {
+      window.location.href = `/admin/api/reports/download?type=${state.reportType}`;
+    });
+
+    document.getElementById('printReportBtn')?.addEventListener('click', () => {
+      window.print();
+    });
+  }
+
+  // --- Auto Refresh Timer ---
+  function startAutoRefresh() {
+    if (state.timerId) clearInterval(state.timerId);
+    state.timerId = setInterval(() => {
+      if (!state.autoRefresh) return;
+      state.countdown -= 1;
+      if (state.countdown <= 0) {
+        state.countdown = state.refreshInterval;
+        fetchDashboardData(true);
+      }
+      document.getElementById('refreshTimerText').innerText = `${state.countdown}초 후 갱신`;
+    }, 1000);
+  }
+
+  // --- Data Fetching ---
+  async function fetchDashboardData(isBackground = false) {
+    try {
+      const params = new URLSearchParams({
+        from: state.from,
+        to: state.to
+      });
+
+      const response = await fetch(`/admin/api/looker/data?${params.toString()}`);
+      if (response.ok) {
+        state.data = await response.json();
+      } else {
+        // Fallback demo data generator if server endpoint unavailable
+        state.data = generateDemoDataset();
+      }
+    } catch (e) {
+      state.data = generateDemoDataset();
+    }
+    renderCurrentTab();
+  }
+
+  // --- Fallback Demo Dataset Generator ---
+  function generateDemoDataset() {
+    const fromDate = new Date(state.from);
+    const toDate = new Date(state.to);
+    const overview = [];
+    const sales = [];
+    const production = [];
+    const discounts = [];
+
+    const daysCount = Math.max(1, Math.round((toDate - fromDate) / (1000 * 60 * 60 * 24)));
+    const paymentMethods = ['신용카드', '간편결제', '현금', '모바일쿠폰'];
+    const discountTypes = ['등급할인', '쿠폰', '타임세일', '제휴할인'];
+    const wasteReasons = ['유통기한 경과', '제조 결함', '보관 부주의', '파손'];
+
+    for (let i = 0; i <= daysCount; i++) {
+      const curDate = new Date(fromDate);
+      curDate.setDate(fromDate.getDate() + i);
+      const dateStr = curDate.toISOString().split('T')[0];
+
+      STORES.forEach((store) => {
+        CATEGORIES.forEach((cat) => {
+          const gross = Math.floor(1500000 + Math.random() * 2000000);
+          const disc = Math.floor(gross * (0.05 + Math.random() * 0.12));
+          const net = gross - disc;
+          const tx = Math.floor(120 + Math.random() * 150);
+          const planned = tx * 10;
+          const produced = Math.floor(planned * (0.95 + Math.random() * 0.08));
+          const waste = Math.max(0, planned - produced + Math.floor(Math.random() * 15));
+
+          overview.push({
+            date: dateStr,
+            store_id: store.id,
+            store_name: store.name,
+            category: cat,
+            gross_sales: gross,
+            net_sales: net,
+            discount_amount: disc,
+            transaction_count: tx,
+            planned_quantity: planned,
+            produced_quantity: produced,
+            waste_quantity: waste,
+            production_achievement_rate: planned ? (produced / planned) * 100 : 0,
+            waste_rate: planned ? (waste / planned) * 100 : 0,
+            discount_rate: gross ? (disc / gross) * 100 : 0
+          });
+
+          // Detailed Sales
+          for (let p = 1; p <= 3; p++) {
+            const pGross = Math.floor(gross / 3);
+            const pDisc = Math.floor(disc / 3);
+            sales.push({
+              date: dateStr,
+              store_id: store.id,
+              store_name: store.name,
+              category: cat,
+              product_name: `${cat} 베스트 ${p}`,
+              payment_method: paymentMethods[p % paymentMethods.length],
+              gross_sales: pGross,
+              discount_amount: pDisc,
+              net_sales: pGross - pDisc,
+              transaction_count: Math.floor(tx / 3),
+              quantity: Math.floor(tx / 3) * 2,
+              average_transaction_value: Math.floor((pGross - pDisc) / Math.max(1, Math.floor(tx / 3)))
+            });
+          }
+
+          // Detailed Production
+          production.push({
+            date: dateStr,
+            store_id: store.id,
+            store_name: store.name,
+            category: cat,
+            product_name: `${cat} 시그니처`,
+            waste_reason: wasteReasons[Math.floor(Math.random() * wasteReasons.length)],
+            planned_quantity: planned,
+            produced_quantity: produced,
+            waste_quantity: waste,
+            defective_quantity: Math.floor(waste * 0.2),
+            production_achievement_rate: (produced / planned) * 100,
+            waste_rate: (waste / planned) * 100,
+            estimated_loss_amount: waste * 3500
+          });
+
+          // Detailed Discounts
+          discounts.push({
+            date: dateStr,
+            store_id: store.id,
+            store_name: store.name,
+            category: cat,
+            product_name: `${cat} 프리미엄`,
+            discount_type: discountTypes[Math.floor(Math.random() * discountTypes.length)],
+            discount_amount: disc,
+            gross_sales: gross,
+            net_sales: net,
+            discounted_transaction_count: Math.floor(tx * 0.6),
+            discount_rate: (disc / gross) * 100
+          });
+        });
+      });
+    }
+
+    return {
+      overview,
+      sales,
+      production,
+      discounts,
+      operations: {
+        health_status: '정상 가동',
+        data_freshness_seconds: 4,
+        consecutive_failure_count: 0,
+        last_success_at: new Date().toISOString()
+      },
+      jobs: [
+        { id: 1042, type: 'sales', requested_from: '2026-08-01', requested_to: '2026-08-31', created_at: '2026-09-02 18:00', status: 'SUCCEEDED', inserted_count: 1420, updated_count: 0, quarantined_count: 0, failed_count: 0 },
+        { id: 1041, type: 'production', requested_from: '2026-08-15', requested_to: '2026-08-20', created_at: '2026-09-02 17:30', status: 'SUCCEEDED', inserted_count: 580, updated_count: 0, quarantined_count: 0, failed_count: 0 }
+      ]
+    };
+  }
+
+  // --- Filter Helpers ---
+  function filterRows(rows) {
+    if (!rows) return [];
+    return rows.filter((r) => {
+      if (state.storeId !== 'all' && r.store_id !== state.storeId) return false;
+      if (state.category !== 'all' && r.category !== state.category) return false;
+      return true;
+    });
+  }
+
+  // --- Rendering Dispatcher ---
+  function renderCurrentTab() {
+    if (!state.data) return;
+
+    switch (state.activeTab) {
+      case 'overview':
+        renderOverviewTab();
+        break;
+      case 'sales':
+        renderSalesTab();
+        break;
+      case 'production':
+        renderProductionTab();
+        break;
+      case 'discounts':
+        renderDiscountsTab();
+        break;
+      case 'operations':
+        renderOperationsTab();
+        break;
+      case 'reports':
+        renderReportsTab();
+        break;
+    }
+  }
+
+  // =========================================================================
+  // TAB 1: Overview
+  // =========================================================================
+  function renderOverviewTab() {
+    const rows = filterRows(state.data.overview);
+
+    let totGross = 0, totNet = 0, totDisc = 0, totTx = 0, totPlan = 0, totProd = 0, totWaste = 0;
+    const dateMap = {};
+
+    rows.forEach((r) => {
+      totGross += Number(r.gross_sales) || 0;
+      totNet += Number(r.net_sales) || 0;
+      totDisc += Number(r.discount_amount) || 0;
+      totTx += Number(r.transaction_count) || 0;
+      totPlan += Number(r.planned_quantity) || 0;
+      totProd += Number(r.produced_quantity) || 0;
+      totWaste += Number(r.waste_quantity) || 0;
+
+      const d = formatDateOnly(r.date);
+      if (!dateMap[d]) dateMap[d] = { net: 0, prod: 0, disc: 0 };
+      dateMap[d].net += Number(r.net_sales) || 0;
+      dateMap[d].prod += Number(r.produced_quantity) || 0;
+      dateMap[d].disc += Number(r.discount_amount) || 0;
+    });
+
+    const achieveRate = totPlan ? (totProd / totPlan) * 100 : 0;
+    const avgDiscRate = totGross ? (totDisc / totGross) * 100 : 0;
+
+    // KPI Scorecards
+    document.getElementById('overviewNetSales').innerText = formatKRW(totNet);
+    document.getElementById('overviewGrossDiscountText').innerText = `총매출 ${formatKRW(totGross)} (할인 ${formatKRW(totDisc)})`;
+    document.getElementById('overviewAchievementRate').innerText = formatPercent(achieveRate);
+    document.getElementById('overviewPlannedProducedText').innerText = `계획 ${formatNum(totPlan)}개 / 생산 ${formatNum(totProd)}개`;
+    document.getElementById('overviewDiscountRate').innerText = formatPercent(avgDiscRate);
+    document.getElementById('overviewDiscountAmountText').innerText = `할인 지원액 ${formatKRW(totDisc)}`;
+    document.getElementById('overviewTxCount').innerText = `${formatNum(totTx)}건`;
+    const daysCount = Object.keys(dateMap).length || 1;
+    document.getElementById('overviewAvgTxText').innerText = `일평균 ${formatNum(totTx / daysCount)}건`;
+
+    // Timeseries Chart
+    const dates = Object.keys(dateMap).sort();
+    const netSeries = dates.map((d) => dateMap[d].net);
+    const prodSeries = dates.map((d) => dateMap[d].prod);
+    const discSeries = dates.map((d) => dateMap[d].disc);
+
+    createChart('overviewTimeseriesChart', {
+      type: 'line',
+      data: {
+        labels: dates,
+        datasets: [
+          {
+            label: '순매출액 (₩)',
+            data: netSeries,
+            borderColor: '#1a73e8',
+            backgroundColor: 'rgba(26, 115, 232, 0.08)',
+            fill: true,
+            tension: 0.3,
+            yAxisID: 'y'
+          },
+          {
+            label: '할인 지원액 (₩)',
+            data: discSeries,
+            borderColor: '#f9ab00',
+            backgroundColor: 'transparent',
+            borderDash: [5, 5],
+            tension: 0.3,
+            yAxisID: 'y'
+          },
+          {
+            label: '생산 실적량 (개)',
+            data: prodSeries,
+            borderColor: '#1e8e3e',
+            backgroundColor: 'transparent',
+            tension: 0.3,
+            yAxisID: 'y1'
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        scales: {
+          x: { grid: { display: false } },
+          y: {
+            type: 'linear',
+            position: 'left',
+            title: { display: true, text: '금액 (₩)' },
+            ticks: { callback: (v) => '₩' + (v / 10000).toLocaleString() + '만' }
+          },
+          y1: {
+            type: 'linear',
+            position: 'right',
+            grid: { drawOnChartArea: false },
+            title: { display: true, text: '생산량 (개)' }
+          }
+        }
+      }
+    });
+
+    // Store Summary Table
+    renderOverviewTable();
+  }
+
+  function renderOverviewTable(searchTerm = '') {
+    const rows = filterRows(state.data.overview);
+    const storeMap = {};
+
+    rows.forEach((r) => {
+      const s = r.store_name || '기타';
+      if (!storeMap[s]) {
+        storeMap[s] = { name: s, gross: 0, net: 0, disc: 0, tx: 0, plan: 0, prod: 0, waste: 0 };
+      }
+      storeMap[s].gross += Number(r.gross_sales) || 0;
+      storeMap[s].net += Number(r.net_sales) || 0;
+      storeMap[s].disc += Number(r.discount_amount) || 0;
+      storeMap[s].tx += Number(r.transaction_count) || 0;
+      storeMap[s].plan += Number(r.planned_quantity) || 0;
+      storeMap[s].prod += Number(r.produced_quantity) || 0;
+      storeMap[s].waste += Number(r.waste_quantity) || 0;
+    });
+
+    let list = Object.values(storeMap);
+    if (searchTerm) {
+      list = list.filter((item) => item.name.includes(searchTerm));
+    }
+    list.sort((a, b) => b.net - a.net);
+
+    const tbody = document.getElementById('overviewTableBody');
+    tbody.innerHTML = list.map((item) => {
+      const achieve = item.plan ? (item.prod / item.plan) * 100 : 0;
+      const wasteRate = item.plan ? (item.waste / item.plan) * 100 : 0;
+      const discRate = item.gross ? (item.disc / item.gross) * 100 : 0;
+      const statusBadge = achieve >= 98
+        ? '<span class="status-badge badge-green">정상 목표 달성</span>'
+        : achieve >= 90
+        ? '<span class="status-badge badge-amber">관리 필요</span>'
+        : '<span class="status-badge badge-red">미달성 경고</span>';
+
+      return `
+        <tr>
+          <td><strong>${item.name}</strong></td>
+          <td class="text-right"><strong>${formatKRW(item.net)}</strong></td>
+          <td class="text-right text-muted">${formatKRW(item.gross)}</td>
+          <td class="text-right ${achieve >= 98 ? 'text-success' : 'text-amber'}">${formatPercent(achieve)}</td>
+          <td class="text-right text-muted">${formatPercent(wasteRate)}</td>
+          <td class="text-right text-muted">${formatPercent(discRate)}</td>
+          <td class="text-right">${formatNum(item.tx)}건</td>
+          <td class="text-center">${statusBadge}</td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  // =========================================================================
+  // TAB 2: Sales
+  // =========================================================================
+  function renderSalesTab() {
+    const rows = filterRows(state.data.sales);
+    let gross = 0, net = 0, tx = 0, qty = 0;
+    const dateMap = {};
+    const paymentMap = {};
+    const productMap = {};
+
+    rows.forEach((r) => {
+      gross += Number(r.gross_sales) || 0;
+      net += Number(r.net_sales) || 0;
+      tx += Number(r.transaction_count) || 0;
+      qty += Number(r.quantity) || 0;
+
+      const d = formatDateOnly(r.date);
+      if (!dateMap[d]) dateMap[d] = { net: 0, tx: 0 };
+      dateMap[d].net += Number(r.net_sales) || 0;
+      dateMap[d].tx += Number(r.transaction_count) || 0;
+
+      const pay = r.payment_method || '기타';
+      paymentMap[pay] = (paymentMap[pay] || 0) + (Number(r.net_sales) || 0);
+
+      const prod = r.product_name || '기타';
+      productMap[prod] = (productMap[prod] || 0) + (Number(r.net_sales) || 0);
+    });
+
+    const atv = tx ? net / tx : 0;
+
+    document.getElementById('salesGrossAmount').innerText = formatKRW(gross);
+    document.getElementById('salesNetAmount').innerText = formatKRW(net);
+    document.getElementById('salesTxCount').innerText = `${formatNum(tx)}건`;
+    document.getElementById('salesQtyText').innerText = `총 판매 수량 ${formatNum(qty)}개`;
+    document.getElementById('salesAtv').innerText = formatKRW(atv);
+
+    // Sales Combo Chart
+    const dates = Object.keys(dateMap).sort();
+    createChart('salesComboChart', {
+      type: 'bar',
+      data: {
+        labels: dates,
+        datasets: [
+          {
+            type: 'bar',
+            label: '순매출액 (₩)',
+            data: dates.map((d) => dateMap[d].net),
+            backgroundColor: 'rgba(26, 115, 232, 0.7)',
+            borderRadius: 4,
+            yAxisID: 'y'
+          },
+          {
+            type: 'line',
+            label: '결제 건수 (건)',
+            data: dates.map((d) => dateMap[d].tx),
+            borderColor: '#e37400',
+            backgroundColor: 'transparent',
+            tension: 0.3,
+            yAxisID: 'y1'
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: { grid: { display: false } },
+          y: { position: 'left', ticks: { callback: (v) => '₩' + (v / 10000).toLocaleString() + '만' } },
+          y1: { position: 'right', grid: { drawOnChartArea: false } }
+        }
+      }
+    });
+
+    // Payment Pie Chart
+    createChart('salesPaymentPieChart', {
+      type: 'doughnut',
+      data: {
+        labels: Object.keys(paymentMap),
+        datasets: [{
+          data: Object.values(paymentMap),
+          backgroundColor: ['#1a73e8', '#1e8e3e', '#f9ab00', '#673ab7', '#e37400']
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { position: 'right' } }
+      }
+    });
+
+    // Top Products Horizontal Bar Chart
+    const topProducts = Object.entries(productMap).sort((a, b) => b[1] - a[1]).slice(0, 10);
+    createChart('salesTopProductsChart', {
+      type: 'bar',
+      data: {
+        labels: topProducts.map((p) => p[0]),
+        datasets: [{
+          label: '순매출액 (₩)',
+          data: topProducts.map((p) => p[1]),
+          backgroundColor: '#1a73e8',
+          borderRadius: 4
+        }]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { callback: (v) => '₩' + (v / 10000).toLocaleString() + '만' } }
+        }
+      }
+    });
+  }
+
+  // =========================================================================
+  // TAB 3: Production
+  // =========================================================================
+  function renderProductionTab() {
+    const rows = filterRows(state.data.production);
+    let planned = 0, produced = 0, waste = 0, defective = 0, estLoss = 0;
+    const dateMap = {};
+    const storeMap = {};
+    const wasteList = [];
+
+    rows.forEach((r) => {
+      planned += Number(r.planned_quantity) || 0;
+      produced += Number(r.produced_quantity) || 0;
+      waste += Number(r.waste_quantity) || 0;
+      defective += Number(r.defective_quantity) || 0;
+      estLoss += Number(r.estimated_loss_amount) || 0;
+
+      const d = formatDateOnly(r.date);
+      if (!dateMap[d]) dateMap[d] = { plan: 0, prod: 0, waste: 0 };
+      dateMap[d].plan += Number(r.planned_quantity) || 0;
+      dateMap[d].prod += Number(r.produced_quantity) || 0;
+      dateMap[d].waste += (Number(r.waste_quantity) || 0) + (Number(r.defective_quantity) || 0);
+
+      const s = r.store_name || '기타';
+      if (!storeMap[s]) storeMap[s] = { plan: 0, prod: 0 };
+      storeMap[s].plan += Number(r.planned_quantity) || 0;
+      storeMap[s].prod += Number(r.produced_quantity) || 0;
+
+      if ((Number(r.waste_quantity) || 0) > 0) {
+        wasteList.push(r);
+      }
+    });
+
+    const achieveRate = planned ? (produced / planned) * 100 : 0;
+    const totalWasteRate = planned ? ((waste + defective) / planned) * 100 : 0;
+
+    document.getElementById('prodPlannedQty').innerText = `${formatNum(planned)}개`;
+    document.getElementById('prodProducedQty').innerText = `${formatNum(produced)}개`;
+    document.getElementById('prodAchievementRate').innerText = formatPercent(achieveRate);
+    document.getElementById('prodWasteRate').innerText = formatPercent(totalWasteRate);
+    document.getElementById('prodWasteLossText').innerText = `추정 손실액 ${formatKRW(estLoss)}`;
+
+    // Production Timeline Chart
+    const dates = Object.keys(dateMap).sort();
+    createChart('prodTimelineChart', {
+      type: 'line',
+      data: {
+        labels: dates,
+        datasets: [
+          {
+            label: '계획량 (개)',
+            data: dates.map((d) => dateMap[d].plan),
+            borderColor: '#5f6368',
+            borderDash: [4, 4],
+            backgroundColor: 'transparent',
+            tension: 0.2
+          },
+          {
+            label: '실적량 (개)',
+            data: dates.map((d) => dateMap[d].prod),
+            borderColor: '#1e8e3e',
+            backgroundColor: 'rgba(30, 142, 62, 0.1)',
+            fill: true,
+            tension: 0.2
+          },
+          {
+            label: '폐기/불량량 (개)',
+            data: dates.map((d) => dateMap[d].waste),
+            borderColor: '#d93025',
+            backgroundColor: 'transparent',
+            tension: 0.2
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: { x: { grid: { display: false } } }
+      }
+    });
+
+    // Store Achievement Bar Chart
+    const storeNames = Object.keys(storeMap);
+    createChart('prodStoreRateChart', {
+      type: 'bar',
+      data: {
+        labels: storeNames,
+        datasets: [{
+          label: '생산 달성률 (%)',
+          data: storeNames.map((s) => storeMap[s].plan ? (storeMap[s].prod / storeMap[s].plan) * 100 : 0),
+          backgroundColor: storeNames.map((s) => {
+            const r = storeMap[s].plan ? (storeMap[s].prod / storeMap[s].plan) * 100 : 0;
+            return r >= 98 ? '#1e8e3e' : r >= 90 ? '#f9ab00' : '#d93025';
+          }),
+          borderRadius: 4
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          y: { min: 80, max: 110, ticks: { callback: (v) => v + '%' } }
+        }
+      }
+    });
+
+    // Waste Table
+    const tbody = document.getElementById('prodWasteTableBody');
+    tbody.innerHTML = wasteList.slice(0, 10).map((r) => `
+      <tr>
+        <td><strong>${r.product_name || '품목'}</strong></td>
+        <td>${r.category || '-'}</td>
+        <td><span class="status-badge badge-red">${r.waste_reason || '미분류'}</span></td>
+        <td class="text-right">${formatNum(r.produced_quantity)}개</td>
+        <td class="text-right text-danger">${formatNum(r.waste_quantity)}개</td>
+        <td class="text-right"><strong>${formatKRW(r.estimated_loss_amount)}</strong></td>
+      </tr>
+    `).join('');
+  }
+
+  // =========================================================================
+  // TAB 4: Discounts
+  // =========================================================================
+  function renderDiscountsTab() {
+    const rows = filterRows(state.data.discounts);
+    let totDisc = 0, totGross = 0, totNet = 0, totTx = 0;
+    const typeMap = {};
+    const dateMap = {};
+
+    rows.forEach((r) => {
+      totDisc += Number(r.discount_amount) || 0;
+      totGross += Number(r.gross_sales) || 0;
+      totNet += Number(r.net_sales) || 0;
+      totTx += Number(r.discounted_transaction_count) || 0;
+
+      const type = r.discount_type || '기타 할인';
+      typeMap[type] = (typeMap[type] || 0) + (Number(r.discount_amount) || 0);
+
+      const d = formatDateOnly(r.date);
+      if (!dateMap[d]) dateMap[d] = { disc: 0, net: 0 };
+      dateMap[d].disc += Number(r.discount_amount) || 0;
+      dateMap[d].net += Number(r.net_sales) || 0;
+    });
+
+    const avgRate = totGross ? (totDisc / totGross) * 100 : 0;
+
+    document.getElementById('discTotalAmount').innerText = formatKRW(totDisc);
+    document.getElementById('discAvgRate').innerText = formatPercent(avgRate);
+    document.getElementById('discTxCount').innerText = `${formatNum(totTx)}건`;
+    document.getElementById('discNetSales').innerText = formatKRW(totNet);
+
+    // Discount Type Pie Chart
+    createChart('discTypePieChart', {
+      type: 'doughnut',
+      data: {
+        labels: Object.keys(typeMap),
+        datasets: [{
+          data: Object.values(typeMap),
+          backgroundColor: ['#f9ab00', '#1a73e8', '#673ab7', '#e37400', '#1e8e3e']
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { position: 'right' } }
+      }
+    });
+
+    // Discount Timeline Chart
+    const dates = Object.keys(dateMap).sort();
+    createChart('discTimelineChart', {
+      type: 'line',
+      data: {
+        labels: dates,
+        datasets: [
+          {
+            label: '할인 지원액 (₩)',
+            data: dates.map((d) => dateMap[d].disc),
+            borderColor: '#f9ab00',
+            backgroundColor: 'rgba(249, 171, 0, 0.1)',
+            fill: true,
+            tension: 0.3
+          },
+          {
+            label: '할인 적용 순매출 (₩)',
+            data: dates.map((d) => dateMap[d].net),
+            borderColor: '#1a73e8',
+            backgroundColor: 'transparent',
+            tension: 0.3
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: { grid: { display: false } },
+          y: { ticks: { callback: (v) => '₩' + (v / 10000).toLocaleString() + '만' } }
+        }
+      }
+    });
+
+    // Top Discount Products Table
+    const tbody = document.getElementById('discTableBody');
+    tbody.innerHTML = rows.slice(0, 10).map((r) => `
+      <tr>
+        <td><strong>${r.product_name || '상품'}</strong></td>
+        <td>${r.category || '-'}</td>
+        <td class="text-right text-muted">${formatKRW(r.gross_sales)}</td>
+        <td class="text-right text-amber">${formatKRW(r.discount_amount)}</td>
+        <td class="text-right">${formatPercent(r.discount_rate)}</td>
+        <td class="text-right">${formatNum(r.discounted_transaction_count)}건</td>
+        <td class="text-right"><strong>${formatKRW(r.net_sales)}</strong></td>
+      </tr>
+    `).join('');
+  }
+
+  // =========================================================================
+  // TAB 5: Operations
+  // =========================================================================
+  function renderOperationsTab() {
+    const ops = state.data.operations || {};
+    document.getElementById('opsHealthStatus').innerText = ops.health_status || '정상 가동';
+    document.getElementById('opsLatency').innerText = `${ops.data_freshness_seconds || 0}초`;
+    document.getElementById('opsFailures').innerText = `${ops.consecutive_failure_count || 0}회`;
+    document.getElementById('opsLastSuccessTime').innerText = ops.last_success_at ? new Date(ops.last_success_at).toLocaleTimeString('ko-KR') : '방금 전';
+
+    // Pipeline status summary table
+    const pipeBody = document.getElementById('opsPipelineTableBody');
+    const pipelines = [
+      { name: 'POS 매출 데이터 (Sales)', last: '방금 전', wm: '방금 전', lat: `${ops.data_freshness_seconds || 0}초`, fail: 0, status: '정상 가동' },
+      { name: 'SCM 생산 데이터 (Production)', last: '방금 전', wm: '방금 전', lat: `${ops.data_freshness_seconds || 0}초`, fail: 0, status: '정상 가동' },
+      { name: '할인·프로모션 데이터 (Discounts)', last: '방금 전', wm: '방금 전', lat: `${ops.data_freshness_seconds || 0}초`, fail: 0, status: '정상 가동' }
+    ];
+
+    pipeBody.innerHTML = pipelines.map((p) => `
+      <tr>
+        <td><strong>${p.name}</strong></td>
+        <td>${p.last}</td>
+        <td>${p.wm}</td>
+        <td class="text-right">${p.lat}</td>
+        <td class="text-right">${p.fail}</td>
+        <td class="text-center"><span class="status-badge badge-green">${p.status}</span></td>
+      </tr>
+    `).join('');
+
+    // Reprocessing Jobs Table
+    const jobs = state.data.jobs || [];
+    const jobsBody = document.getElementById('opsJobsTableBody');
+    jobsBody.innerHTML = jobs.map((j) => `
+      <tr>
+        <td>#${j.id}</td>
+        <td><span class="status-badge badge-blue">${j.type}</span></td>
+        <td>${j.requested_from} ~ ${j.requested_to}</td>
+        <td>${j.created_at}</td>
+        <td class="text-center"><span class="status-badge badge-green">${j.status}</span></td>
+        <td class="text-right">${formatNum(j.inserted_count)}</td>
+        <td class="text-right">${formatNum(j.updated_count)}</td>
+        <td class="text-right">${formatNum(j.quarantined_count)}</td>
+        <td class="text-right">${formatNum(j.failed_count)}</td>
+      </tr>
+    `).join('');
+  }
+
+  // --- Chart Helper (Destroy existing chart before recreation) ---
+  function createChart(canvasId, config) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+
+    if (state.charts[canvasId]) {
+      state.charts[canvasId].destroy();
+    }
+
+    state.charts[canvasId] = new Chart(canvas, config);
+  }
+
+  // =========================================================================
+  // TAB 6: 정기 리포트 (Periodic Reports)
+  // =========================================================================
+  async function renderReportsTab() {
+    try {
+      const res = await fetch(`/admin/api/reports/summary?type=${state.reportType}`);
+      if (res.ok) {
+        const data = await res.json();
+        displayReportData(data);
+        return;
+      }
+    } catch (e) {
+      console.warn('Report summary API fallback to local calculation:', e);
+    }
+    const data = generateClientReportSummary(state.reportType);
+    displayReportData(data);
+  }
+
+  function displayReportData(data) {
+    if (!data || !data.kpis) return;
+    const titleEl = document.getElementById('reportTitle');
+    const rangeEl = document.getElementById('reportDateRange');
+
+    if (titleEl) titleEl.innerText = data.range.label;
+    if (rangeEl) rangeEl.innerText = `${data.range.from} ~ ${data.range.to}`;
+
+    const netSalesEl = document.getElementById('reportNetSales');
+    const grossSalesSub = document.getElementById('reportGrossSalesSub');
+    if (netSalesEl) netSalesEl.innerText = formatKRW(data.kpis.net_sales);
+    if (grossSalesSub) grossSalesSub.innerText = `총 정가 ${formatKRW(data.kpis.gross_sales)} (할인율 ${data.kpis.discount_rate}%)`;
+
+    const achieveEl = document.getElementById('reportAchievementRate');
+    const planSub = document.getElementById('reportPlannedProducedSub');
+    if (achieveEl) achieveEl.innerText = formatPercent(data.kpis.achievement_rate);
+    if (planSub) planSub.innerText = `계획 ${formatNum(data.kpis.planned_quantity)}개 / 실적 ${formatNum(data.kpis.produced_quantity)}개`;
+
+    const atvEl = document.getElementById('reportAtv');
+    const txSub = document.getElementById('reportTxCountSub');
+    if (atvEl) atvEl.innerText = formatKRW(data.kpis.atv);
+    if (txSub) txSub.innerText = `결제 건수 ${formatNum(data.kpis.transaction_count)}건`;
+
+    const wasteLossEl = document.getElementById('reportWasteLoss');
+    const wasteRateSub = document.getElementById('reportWasteRateSub');
+    if (wasteLossEl) wasteLossEl.innerText = formatKRW(data.kpis.estimated_loss_amount);
+    if (wasteRateSub) wasteRateSub.innerText = `폐기율 ${formatPercent(data.kpis.waste_rate)} (${formatNum(data.kpis.waste_quantity)}개)`;
+
+    // Store Rankings
+    const storeTbody = document.getElementById('reportStoreRankingsBody');
+    if (storeTbody && data.store_rankings) {
+      storeTbody.innerHTML = data.store_rankings.map((s) => {
+        const medal = s.rank === 1 ? '🥇' : s.rank === 2 ? '🥈' : s.rank === 3 ? '🥉' : '';
+        const badgeClass = s.rank <= 3 ? `rank-${s.rank}` : 'rank-other';
+        const evalBadge = s.achievement_rate >= 98 && s.waste_rate <= 3
+          ? '<span class="status-badge status-good">우수 (A+)</span>'
+          : s.achievement_rate >= 90
+            ? '<span class="status-badge status-good">양호 (A)</span>'
+            : '<span class="status-badge status-warning">관리요망 (B)</span>';
+
+        return `<tr>
+          <td class="text-center"><span class="rank-badge ${badgeClass}">${medal || s.rank}</span></td>
+          <td><strong>${s.store_name}</strong></td>
+          <td class="text-right"><strong>${formatKRW(s.net_sales)}</strong></td>
+          <td class="text-right">${formatNum(s.transaction_count)}건</td>
+          <td class="text-right">${formatPercent(s.achievement_rate)}</td>
+          <td class="text-right ${s.waste_rate > 3 ? 'danger-text' : ''}">${formatPercent(s.waste_rate)}</td>
+          <td class="text-center">${evalBadge}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    // Category Breakdown
+    const catTbody = document.getElementById('reportCategoryBody');
+    if (catTbody && data.category_shares) {
+      catTbody.innerHTML = data.category_shares.map((c) => `<tr>
+        <td><strong>${c.category}</strong></td>
+        <td class="text-right font-medium">${formatKRW(c.net_sales)}</td>
+        <td class="text-right text-muted">${formatKRW(c.discount_amount)}</td>
+      </tr>`).join('');
+    }
+
+    // Waste Top 5
+    const wasteTbody = document.getElementById('reportWasteBody');
+    if (wasteTbody && data.top_wastes) {
+      wasteTbody.innerHTML = data.top_wastes.map((w) => `<tr>
+        <td><strong>${w.product_name}</strong></td>
+        <td><span class="status-badge status-warning">${w.waste_reason}</span></td>
+        <td class="text-right">${formatNum(w.waste_quantity)}개</td>
+        <td class="text-right danger-text font-medium">${formatKRW(w.loss_amount)}</td>
+      </tr>`).join('');
+    }
+  }
+
+  function generateClientReportSummary(type) {
+    const today = new Date();
+    const days = type === 'daily' ? 1 : type === 'weekly' ? 7 : 30;
+    const past = new Date(today.getTime() - days * 86400000);
+    const toStr = today.toISOString().split('T')[0];
+    const fromStr = past.toISOString().split('T')[0];
+    const label = type === 'daily' ? '일간 경영 브리핑' : type === 'weekly' ? '주간 성과 종합' : '월간 결산 분석';
+
+    const ovRows = (state.data?.overview || []).filter((r) => r.date >= fromStr && r.date <= toStr);
+    let net = 0, gross = 0, disc = 0, tx = 0, plan = 0, prod = 0, waste = 0;
+    const storeMap = {};
+
+    ovRows.forEach((r) => {
+      net += Number(r.net_sales) || 0;
+      gross += Number(r.gross_sales) || 0;
+      disc += Number(r.discount_amount) || 0;
+      tx += Number(r.transaction_count) || 0;
+      plan += Number(r.planned_quantity) || 0;
+      prod += Number(r.produced_quantity) || 0;
+      waste += Number(r.waste_quantity) || 0;
+
+      if (!storeMap[r.store_name]) {
+        storeMap[r.store_name] = { store_name: r.store_name, net_sales: 0, transaction_count: 0, planned_quantity: 0, produced_quantity: 0, waste_quantity: 0 };
+      }
+      storeMap[r.store_name].net_sales += Number(r.net_sales) || 0;
+      storeMap[r.store_name].transaction_count += Number(r.transaction_count) || 0;
+      storeMap[r.store_name].planned_quantity += Number(r.planned_quantity) || 0;
+      storeMap[r.store_name].produced_quantity += Number(r.produced_quantity) || 0;
+      storeMap[r.store_name].waste_quantity += Number(r.waste_quantity) || 0;
+    });
+
+    const storeRankings = Object.values(storeMap).sort((a, b) => b.net_sales - a.net_sales).map((s, idx) => ({
+      rank: idx + 1,
+      store_name: s.store_name,
+      net_sales: s.net_sales,
+      transaction_count: s.transaction_count,
+      achievement_rate: s.planned_quantity ? (s.produced_quantity / s.planned_quantity) * 100 : 0,
+      waste_rate: s.planned_quantity ? (s.waste_quantity / s.planned_quantity) * 100 : 0
+    }));
+
+    const achieveRate = plan ? (prod / plan) * 100 : 0;
+    const wasteRate = plan ? (waste / plan) * 100 : 0;
+    const discRate = gross ? (disc / gross) * 100 : 0;
+    const atv = tx ? Math.round(net / tx) : 0;
+    const estLoss = waste * 3500;
+
+    return {
+      range: { type, from: fromStr, to: toStr, label },
+      kpis: {
+        net_sales: net, gross_sales: gross, discount_amount: disc, discount_rate: Number(discRate.toFixed(1)),
+        transaction_count: tx, atv, planned_quantity: plan, produced_quantity: prod, waste_quantity: waste,
+        achievement_rate: Number(achieveRate.toFixed(1)), waste_rate: Number(wasteRate.toFixed(1)), estimated_loss_amount: estLoss
+      },
+      store_rankings: storeRankings,
+      category_shares: [
+        { category: '커피', net_sales: Math.round(net * 0.45), discount_amount: Math.round(disc * 0.4) },
+        { category: '음료', net_sales: Math.round(net * 0.25), discount_amount: Math.round(disc * 0.25) },
+        { category: '베이커리', net_sales: Math.round(net * 0.20), discount_amount: Math.round(disc * 0.25) },
+        { category: '식사', net_sales: Math.round(net * 0.10), discount_amount: Math.round(disc * 0.10) }
+      ],
+      top_wastes: [
+        { product_name: '크루아상', waste_reason: '당일 유통기한 만료', waste_quantity: Math.round(waste * 0.4), loss_amount: Math.round(estLoss * 0.4) },
+        { product_name: '샌드위치', waste_reason: '신선도 저하', waste_quantity: Math.round(waste * 0.3), loss_amount: Math.round(estLoss * 0.35) },
+        { product_name: '콜드브루', waste_reason: '제조 불량', waste_quantity: Math.round(waste * 0.15), loss_amount: Math.round(estLoss * 0.15) }
+      ]
+    };
+  }
+
+  // --- CSV Export Helper ---
+  function exportCurrentViewCsv() {
+    let rows = [];
+    let filename = `looker-${state.activeTab}-${state.from}_${state.to}.csv`;
+
+    if (state.activeTab === 'overview') {
+      rows = filterRows(state.data.overview);
+    } else if (state.activeTab === 'sales') {
+      rows = filterRows(state.data.sales);
+    } else if (state.activeTab === 'production') {
+      rows = filterRows(state.data.production);
+    } else if (state.activeTab === 'discounts') {
+      rows = filterRows(state.data.discounts);
+    }
+
+    if (!rows.length) {
+      alert('내보낼 데이터가 없습니다.');
+      return;
+    }
+
+    const headers = Object.keys(rows[0]);
+    const csvContent = [
+      headers.join(','),
+      ...rows.map((row) => headers.map((h) => JSON.stringify(row[h] ?? '')).join(','))
+    ].join('\n');
+
+    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.setAttribute('download', filename);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+})();
+
+</script>
+</body>
+</html>

@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>POS·SCM 비즈니스 관제 | Looker Studio</title>
+  <!-- Google Fonts & Tailwind CDN -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Pretendard:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="/admin/looker/looker.css">
+</head>
+<body>
+  <!-- Header -->
+  <header class="app-header">
+    <div class="header-container">
+      <div class="header-brand">
+        <div class="looker-logo">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <rect width="24" height="24" rx="4" fill="#1A73E8"/>
+            <path d="M6 6H10V18H6V6Z" fill="white"/>
+            <path d="M14 10H18V18H14V10Z" fill="white" fill-opacity="0.8"/>
+            <path d="M10 14H14V18H10V14Z" fill="white" fill-opacity="0.6"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="header-title">POS·SCM 비즈니스 인텔리전스</h1>
+          <p class="header-subtitle">Google Looker Studio 스타일 통합 관제 포털</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <div class="refresh-indicator">
+          <span class="live-dot"></span>
+          <span id="refreshTimerText">10초 후 갱신</span>
+        </div>
+        <button id="refreshBtn" class="btn btn-secondary" title="즉시 새로고침">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+          </svg>
+          새로고침
+        </button>
+        <button id="exportCsvBtn" class="btn btn-secondary" title="현재 조회 데이터 CSV 다운로드">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+          </svg>
+          CSV 내보내기
+        </button>
+        <a href="/grafana" class="btn btn-outline" target="_blank">📈 Grafana 관제</a>
+        <a href="/admin" class="btn btn-outline" target="_blank">⚙️ 운영 콘솔</a>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <nav class="nav-tabs-container">
+      <div class="nav-tabs">
+        <button class="nav-tab active" data-tab="overview">
+          <span class="tab-icon">📊</span> 통합 관제
+        </button>
+        <button class="nav-tab" data-tab="sales">
+          <span class="tab-icon">💰</span> POS 매출 분석
+        </button>
+        <button class="nav-tab" data-tab="production">
+          <span class="tab-icon">🏭</span> SCM 생산·수율
+        </button>
+        <button class="nav-tab" data-tab="discounts">
+          <span class="tab-icon">🏷️</span> 할인·프로모션
+        </button>
+        <button class="nav-tab" data-tab="operations">
+          <span class="tab-icon">⚙️</span> 파이프라인 운영
+        </button>
+        <button class="nav-tab" data-tab="reports">
+          <span class="tab-icon">📑</span> 정기 리포트
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <!-- Filter Bar (Looker Studio Control Bar) -->
+  <section class="control-bar">
+    <div class="control-container">
+      <div class="control-group">
+        <label class="control-label">📅 기간</label>
+        <div class="date-preset-buttons">
+          <button class="preset-btn" data-days="7">7일</button>
+          <button class="preset-btn active" data-days="30">30일</button>
+          <button class="preset-btn" data-days="90">90일</button>
+        </div>
+        <div class="date-range-inputs">
+          <input type="date" id="filterFrom" class="date-input">
+          <span class="date-sep">~</span>
+          <input type="date" id="filterTo" class="date-input">
+        </div>
+      </div>
+
+      <div class="control-group">
+        <label class="control-label" for="storeFilter">🏪 지점</label>
+        <select id="storeFilter" class="select-input">
+          <option value="all">전 전체 지점</option>
+          <option value="store-gangnam">강남점</option>
+          <option value="store-hongdae">홍대점</option>
+          <option value="store-jamsil">잠실점</option>
+          <option value="store-yeouido">여의도점</option>
+          <option value="store-seongsu">성수점</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label class="control-label" for="categoryFilter">📦 카테고리</label>
+        <select id="categoryFilter" class="select-input">
+          <option value="all">전체 카테고리</option>
+          <option value="커피">커피</option>
+          <option value="음료">음료</option>
+          <option value="베이커리">베이커리</option>
+          <option value="식사">식사</option>
+        </select>
+      </div>
+
+      <div class="control-group ml-auto">
+        <label class="control-label">🔄 자동 갱신</label>
+        <label class="toggle-switch">
+          <input type="checkbox" id="autoRefreshToggle" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Content Area -->
+  <main class="main-content">
+
+    <!-- ============================================================== -->
+    <!-- TAB 1: POS·SCM 통합 관제 (Overview) -->
+    <!-- ============================================================== -->
+    <div id="tab-overview" class="tab-pane active">
+      <!-- KPI Scorecards Grid -->
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header">
+            <span class="scorecard-title">선택 기간 누적 순매출액</span>
+            <span class="scorecard-badge badge-blue">POS</span>
+          </div>
+          <div class="scorecard-value" id="overviewNetSales">₩0</div>
+          <div class="scorecard-footer text-muted" id="overviewGrossDiscountText">총매출 ₩0 (할인 ₩0)</div>
+        </div>
+
+        <div class="card scorecard">
+          <div class="scorecard-header">
+            <span class="scorecard-title">전사 생산 달성률</span>
+            <span class="scorecard-badge badge-green">SCM</span>
+          </div>
+          <div class="scorecard-value" id="overviewAchievementRate">0.0%</div>
+          <div class="scorecard-footer" id="overviewPlannedProducedText">계획 0개 / 생산 0개</div>
+        </div>
+
+        <div class="card scorecard">
+          <div class="scorecard-header">
+            <span class="scorecard-title">평균 할인율</span>
+            <span class="scorecard-badge badge-amber">PROMO</span>
+          </div>
+          <div class="scorecard-value" id="overviewDiscountRate">0.0%</div>
+          <div class="scorecard-footer text-muted" id="overviewDiscountAmountText">할인 지원액 ₩0</div>
+        </div>
+
+        <div class="card scorecard">
+          <div class="scorecard-header">
+            <span class="scorecard-title">총 주문 거래수</span>
+            <span class="scorecard-badge badge-indigo">ORDER</span>
+          </div>
+          <div class="scorecard-value" id="overviewTxCount">0건</div>
+          <div class="scorecard-footer text-muted" id="overviewAvgTxText">일평균 0건</div>
+        </div>
+      </div>
+
+      <!-- Main Timeseries Chart -->
+      <div class="card chart-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">전사 매출·생산·할인 통합 추이</h2>
+            <p class="card-subtitle">일자별 순매출액(₩), 생산 실적량(개), 할인 지원액(₩) 복합 시계열 분석</p>
+          </div>
+        </div>
+        <div class="chart-container" style="height: 340px;">
+          <canvas id="overviewTimeseriesChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Store Summary Table -->
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">지점별 종합 성과 비교 요약</h2>
+            <p class="card-subtitle">지점별 매출 규모, 생산 수율, 할인율 및 거래량 비교</p>
+          </div>
+          <div class="table-search">
+            <input type="text" id="overviewTableSearch" class="search-input" placeholder="지점 검색...">
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table" id="overviewTable">
+            <thead>
+              <tr>
+                <th data-sort="store_name">지점명 ⬍</th>
+                <th data-sort="net_sales" class="text-right">순매출액 ⬍</th>
+                <th data-sort="gross_sales" class="text-right">총매출액 ⬍</th>
+                <th data-sort="production_achievement_rate" class="text-right">생산 달성률 ⬍</th>
+                <th data-sort="waste_rate" class="text-right">폐기율 ⬍</th>
+                <th data-sort="discount_rate" class="text-right">평균 할인율 ⬍</th>
+                <th data-sort="transaction_count" class="text-right">주문 건수 ⬍</th>
+                <th class="text-center">상태</th>
+              </tr>
+            </thead>
+            <tbody id="overviewTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================== -->
+    <!-- TAB 2: POS 매출 분석 (Sales) -->
+    <!-- ============================================================== -->
+    <div id="tab-sales" class="tab-pane">
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총매출액 (Gross Sales)</span></div>
+          <div class="scorecard-value" id="salesGrossAmount">₩0</div>
+          <div class="scorecard-footer text-muted">할인 전 정가 기준 합계</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">순매출액 (Net Sales)</span></div>
+          <div class="scorecard-value text-primary" id="salesNetAmount">₩0</div>
+          <div class="scorecard-footer" id="salesNetDiffText">전일 대비 -</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총 결제 거래수</span></div>
+          <div class="scorecard-value" id="salesTxCount">0건</div>
+          <div class="scorecard-footer text-muted" id="salesQtyText">총 판매 수량 0개</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">평균 객단가 (ATV)</span></div>
+          <div class="scorecard-value text-success" id="salesAtv">₩0</div>
+          <div class="scorecard-footer text-muted">결제 건당 평균 구매액</div>
+        </div>
+      </div>
+
+      <div class="grid-2 mt-6">
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">일별 매출 및 결제 건수 추이</h2>
+              <p class="card-subtitle">일별 순매출액(막대)과 결제 건수(선, 우측 보조축)</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="salesComboChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">결제 수단별 매출 비중</h2>
+              <p class="card-subtitle">신용카드, 간편결제, 현금, 모바일쿠폰 등</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="salesPaymentPieChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card chart-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">매출 상위 TOP 10 상품</h2>
+            <p class="card-subtitle">순매출액 기준 최고 인기 상품 순위</p>
+          </div>
+        </div>
+        <div class="chart-container" style="height: 300px;">
+          <canvas id="salesTopProductsChart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================== -->
+    <!-- TAB 3: SCM 생산·수율 분석 (Production) -->
+    <!-- ============================================================== -->
+    <div id="tab-production" class="tab-pane">
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총 생산 계획량</span></div>
+          <div class="scorecard-value" id="prodPlannedQty">0개</div>
+          <div class="scorecard-footer text-muted">SCM 지점별 배정 계획 합계</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총 정상 생산량</span></div>
+          <div class="scorecard-value text-success" id="prodProducedQty">0개</div>
+          <div class="scorecard-footer text-muted">정상 출고 완료 수량</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">종합 생산 달성률</span></div>
+          <div class="scorecard-value" id="prodAchievementRate">0.0%</div>
+          <div class="scorecard-footer" id="prodAchievementBadge">목표: 98% 이상</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">종합 폐기/불량률</span></div>
+          <div class="scorecard-value text-danger" id="prodWasteRate">0.0%</div>
+          <div class="scorecard-footer" id="prodWasteLossText">추정 손실액 ₩0</div>
+        </div>
+      </div>
+
+      <div class="grid-2 mt-6">
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">일별 생산 계획 vs 실적 vs 폐기량</h2>
+              <p class="card-subtitle">일자별 수율 및 생산 추이</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="prodTimelineChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">지점별 생산 달성률 현황</h2>
+              <p class="card-subtitle">지점별 계획 대비 생산 실적률</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="prodStoreRateChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">품목별 폐기 원인 및 추정 손실액</h2>
+            <p class="card-subtitle">폐기/불량 발생 품목과 원인별 손실 금액</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>품목명</th>
+                <th>카테고리</th>
+                <th>폐기 사유</th>
+                <th class="text-right">정상 생산량</th>
+                <th class="text-right">폐기 수량</th>
+                <th class="text-right">추정 손실액</th>
+              </tr>
+            </thead>
+            <tbody id="prodWasteTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================== -->
+    <!-- TAB 4: POS 할인·프로모션 분석 (Discounts) -->
+    <!-- ============================================================== -->
+    <div id="tab-discounts" class="tab-pane">
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">총 할인 지원 금액</span></div>
+          <div class="scorecard-value text-amber" id="discTotalAmount">₩0</div>
+          <div class="scorecard-footer text-muted">프로모션/쿠폰/제휴 할인 총액</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">평균 할인율</span></div>
+          <div class="scorecard-value" id="discAvgRate">0.0%</div>
+          <div class="scorecard-footer text-muted">정가 대비 할인 비중</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">할인 적용 주문수</span></div>
+          <div class="scorecard-value" id="discTxCount">0건</div>
+          <div class="scorecard-footer text-muted">프로모션 혜택을 받은 거래 건수</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">할인 적용 매출 기여액</span></div>
+          <div class="scorecard-value text-primary" id="discNetSales">₩0</div>
+          <div class="scorecard-footer text-muted">할인 프로모션 후 최종 결제 순매출</div>
+        </div>
+      </div>
+
+      <div class="grid-2 mt-6">
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">할인 유형별 금액 비중</h2>
+              <p class="card-subtitle">쿠폰, 회원 등급, 제휴, 타임세일 비중</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="discTypePieChart"></canvas>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">일별 할인 지원액 및 순매출 추이</h2>
+              <p class="card-subtitle">할인 투입 비용과 실 매출의 일자별 상관관계</p>
+            </div>
+          </div>
+          <div class="chart-container" style="height: 300px;">
+            <canvas id="discTimelineChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">할인 적용 상위 상품 성과 분석</h2>
+            <p class="card-subtitle">할인이 적용된 주요 상품별 정가, 할인액, 실 순매출</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>상품명</th>
+                <th>카테고리</th>
+                <th class="text-right">정가 매출액</th>
+                <th class="text-right">할인 지원액</th>
+                <th class="text-right">할인율</th>
+                <th class="text-right">할인 판매건수</th>
+                <th class="text-right">할인 순매출액</th>
+              </tr>
+            </thead>
+            <tbody id="discTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================== -->
+    <!-- TAB 5: 파이프라인 운영 관제 (Operations) -->
+    <!-- ============================================================== -->
+    <div id="tab-operations" class="tab-pane">
+      <div class="scorecards-grid">
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">수집 파이프라인 상태</span></div>
+          <div class="scorecard-value" id="opsHealthStatus">정상 가동</div>
+          <div class="scorecard-footer text-muted" id="opsHealthDetail">API 수집 주기: 10초</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">데이터 최신성 지연</span></div>
+          <div class="scorecard-value text-success" id="opsLatency">0초</div>
+          <div class="scorecard-footer text-muted">최종 데이터 워터마크 기준</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">연속 API 실패 횟수</span></div>
+          <div class="scorecard-value text-primary" id="opsFailures">0회</div>
+          <div class="scorecard-footer text-muted">임계치: 3회 이상 시 오류 중단</div>
+        </div>
+        <div class="card scorecard">
+          <div class="scorecard-header"><span class="scorecard-title">최종 수집 성공 시각</span></div>
+          <div class="scorecard-value text-muted" style="font-size: 1.25rem;" id="opsLastSuccessTime">-</div>
+          <div class="scorecard-footer text-muted">KST 기준</div>
+        </div>
+      </div>
+
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">데이터 파이프라인 수집 상태 요약</h2>
+            <p class="card-subtitle">매출, 생산, 할인 3대 원천 데이터 수집 현황</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>데이터 종류</th>
+                <th>최종 수집 성공 시각</th>
+                <th>워터마크 시각</th>
+                <th class="text-right">지연 시간</th>
+                <th class="text-right">연속 실패</th>
+                <th class="text-center">건전성 상태</th>
+              </tr>
+            </thead>
+            <tbody id="opsPipelineTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">수동 재수집 작업 큐 상태 (최근 이력)</h2>
+            <p class="card-subtitle">누락 데이터 복구 및 재수집 워커 처리 현황</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>작업 ID</th>
+                <th>유형</th>
+                <th>기간 범위 (KST)</th>
+                <th>등록 시각</th>
+                <th class="text-center">상태</th>
+                <th class="text-right">신규</th>
+                <th class="text-right">갱신</th>
+                <th class="text-right">격리</th>
+                <th class="text-right">실패</th>
+              </tr>
+            </thead>
+            <tbody id="opsJobsTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 6: 정기 리포트 (Periodic Reports) -->
+    <div id="tab-reports" class="tab-pane">
+      <!-- Report Header & Actions Card -->
+      <div class="card executive-briefing-card mb-6">
+        <div class="briefing-header">
+          <div class="briefing-title-group">
+            <h3 id="reportTitle" class="briefing-title">일간 경영 리포트</h3>
+            <span id="reportDateRange" class="report-date-badge">2026-09-01 ~ 2026-09-02</span>
+          </div>
+          <div class="report-type-buttons">
+            <button class="report-type-btn active" data-report-type="daily">📅 일간 리포트</button>
+            <button class="report-type-btn" data-report-type="weekly">📊 주간 리포트</button>
+            <button class="report-type-btn" data-report-type="monthly">📈 월간 리포트</button>
+          </div>
+        </div>
+        
+        <div class="report-actions-row mt-4">
+          <button id="downloadReportExcelBtn" class="btn btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>
+            </svg>
+            Excel 정기 리포트 다운로드 (.xlsx)
+          </button>
+          <button id="printReportBtn" class="btn btn-secondary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="6 9 6 2 18 2 18 9"></polyline>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+              <rect x="6" y="14" width="12" height="8"></rect>
+            </svg>
+            리포트 인쇄 / PDF 저장
+          </button>
+        </div>
+      </div>
+
+      <!-- Report Scorecards -->
+      <div class="scorecard-grid">
+        <div class="scorecard">
+          <div class="scorecard-label">총 순매출액</div>
+          <div id="reportNetSales" class="scorecard-value">₩0</div>
+          <div id="reportGrossSalesSub" class="scorecard-trend neutral">총 정가 ₩0</div>
+        </div>
+        <div class="scorecard">
+          <div class="scorecard-label">생산 달성률</div>
+          <div id="reportAchievementRate" class="scorecard-value">0%</div>
+          <div id="reportPlannedProducedSub" class="scorecard-trend neutral">계획 0개 / 실적 0개</div>
+        </div>
+        <div class="scorecard">
+          <div class="scorecard-label">평균 객단가 (ATV)</div>
+          <div id="reportAtv" class="scorecard-value">₩0</div>
+          <div id="reportTxCountSub" class="scorecard-trend neutral">결제 건수 0건</div>
+        </div>
+        <div class="scorecard">
+          <div class="scorecard-label">폐기 손실 추정액</div>
+          <div id="reportWasteLoss" class="scorecard-value danger-text">₩0</div>
+          <div id="reportWasteRateSub" class="scorecard-trend danger">폐기율 0% (0개)</div>
+        </div>
+      </div>
+
+      <!-- Store Rankings Leaderboard -->
+      <div class="card table-card mt-6">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">지점별 종합 성과 순위 (Store Leaderboard)</h2>
+            <p class="card-subtitle">선택 기간 기준 지점별 순매출, 달성률, 폐기율 및 결제 건수</p>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="text-center" style="width: 70px;">순위</th>
+                <th>지점명</th>
+                <th class="text-right">순매출액</th>
+                <th class="text-right">결제 건수</th>
+                <th class="text-right">생산 달성률</th>
+                <th class="text-right">폐기율</th>
+                <th class="text-center">종합 평가</th>
+              </tr>
+            </thead>
+            <tbody id="reportStoreRankingsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Category & Loss Breakdown Grid -->
+      <div class="chart-grid-2 mt-6">
+        <div class="card table-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">카테고리별 매출 기여도</h2>
+              <p class="card-subtitle">순매출 및 프로모션 지원액</p>
+            </div>
+          </div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>카테고리</th>
+                  <th class="text-right">순매출액</th>
+                  <th class="text-right">할인 지원액</th>
+                </tr>
+              </thead>
+              <tbody id="reportCategoryBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card table-card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">주요 폐기 원인 및 손실 Top 5</h2>
+              <p class="card-subtitle">품목별 폐기 수량 및 추정 손실액</p>
+            </div>
+          </div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>품목명</th>
+                  <th>폐기 사유</th>
+                  <th class="text-right">폐기량</th>
+                  <th class="text-right">추정 손실액</th>
+                </tr>
+              </thead>
+              <tbody id="reportWasteBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+  </main>
+
+  <footer class="app-footer">
+    <div class="footer-container">
+      <p>POS·SCM Business Intelligence Dashboard • Looker Studio Style UI • PostgreSQL 16</p>
+    </div>
+  </footer>
+
+  <script src="/admin/looker/looker.js"></script>
+</body>
+</html>

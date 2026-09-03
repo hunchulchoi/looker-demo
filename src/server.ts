@@ -186,6 +186,7 @@ export function buildServer(options: BuildServerOptions = {}): FastifyInstance {
     latencyMs: Math.max(0, latencyMs),
   });
   if (options.admin) registerAdminRoutes(app, options.admin);
+  app.get('/', async (_request, reply) => reply.redirect('/admin'));
   app.get('/health', (_request, reply) => options.isReady?.() === false
     ? reply.code(503).send({ status: 'initializing' })
     : reply.send({ status: 'ok' }));
@@ -238,6 +239,10 @@ async function start(): Promise<void> {
         ? process.env.NODE_ENV === 'production'
         : process.env.ADMIN_SECURE_COOKIES !== 'false',
       excelExporter: new ExcelExportService(pool),
+      pool,
+      googleClientId: config.googleClientId,
+      googleClientSecret: config.googleClientSecret,
+      appBaseUrl: config.appBaseUrl,
     },
   });
   removeSignalHandlers = installGracefulShutdown(app);
