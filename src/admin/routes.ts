@@ -197,7 +197,7 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
     return reply.code(404).send({ code: 'DB_UNAVAILABLE' });
   });
 
-  // Ingestion Activity Heatmap API (오늘 기준 & 무결성/실패 이력 중심)
+  // Ingestion Activity Matrix API (세로축: 수집항목, 가로축: 오늘 10분단위 시간)
   app.get('/admin/api/ingestion/heatmap', async (request, reply) => {
     if (!options.pool) {
       return reply.code(503).send({ error: 'Database unavailable' });
@@ -205,58 +205,100 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
 
     try {
       const now = options.clock?.() ?? new Date();
-      const todayKst = new Date(now.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const kstTime = new Date(now.getTime() + 9 * 60 * 60 * 1000);
+      const todayKst = kstTime.toISOString().slice(0, 10);
+      const currentHourMin = kstTime.toISOString().slice(11, 16);
 
-      const res = await options.pool.query(`
-        WITH daily_counts AS (
-          SELECT (occurred_at AT TIME ZONE 'Asia/Seoul')::date AS date, 'sales' AS type, COUNT(*) AS count
-          FROM sales
-          GROUP BY 1
-          UNION ALL
-          SELECT (occurred_at AT TIME ZONE 'Asia/Seoul')::date AS date, 'production' AS type, COUNT(*) AS count
-          FROM production
-          GROUP BY 1
-          UNION ALL
-          SELECT (occurred_at AT TIME ZONE 'Asia/Seoul')::date AS date, 'discounts' AS type, COUNT(*) AS count
-          FROM discounts
-          GROUP BY 1
-        ),
-        data_agg AS (
-          SELECT 
-            date,
-            SUM(count)::int AS total,
-            COALESCE(SUM(CASE WHEN type = 'sales' THEN count END), 0)::int AS sales,
-            COALESCE(SUM(CASE WHEN type = 'production' THEN count END), 0)::int AS production,
-            COALESCE(SUM(CASE WHEN type = 'discounts' THEN count END), 0)::int AS discounts
-          FROM daily_counts
-          GROUP BY date
-        ),
-        runs_agg AS (
-          SELECT 
-            (started_at AT TIME ZONE 'Asia/Seoul')::date AS date,
-            COUNT(*)::int AS total_runs,
-            COUNT(CASE WHEN status = 'FAILED' THEN 1 END)::int AS failed_runs,
-            COALESCE(SUM(failed_count), 0)::int AS failed_records,
-            COALESCE(SUM(quarantined_count), 0)::int AS quarantined_records
-          FROM ingestion_runs
-          GROUP BY 1
-        )
-        SELECT 
-          d.date::text,
-          d.total,
-          d.sales,
-          d.production,
-          d.discounts,
-          COALESCE(r.total_runs, 0)::int AS total_runs,
-          COALESCE(r.failed_runs, 0)::int AS failed_runs,
-          COALESCE(r.failed_records, 0)::int AS failed_records,
-          COALESCE(r.quarantined_records, 0)::int AS quarantined_records
-        FROM data_agg d
-        LEFT JOIN runs_agg r ON d.date = r.date
-        ORDER BY d.date ASC;
-      `);
+      const rawDate = (request.query as { date?: string })?.date;
+      const targetDate = (rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) ? rawDate : todayKst;
 
-      return reply.send({ today: todayKst, days: res.rows });
+      const [slotsRes, summaryRes] = await Promise.all([
+        options.pool.query(`
+          WITH slots AS (
+            SELECT generate_series(
+              ($1 || ' 00:00:00+09')::timestamptz,
+              ($1 || ' 23:50:00+09')::timestamptz,
+              '10 min'::interval
+            ) AS slot_start
+          ),
+          sales_agg AS (
+            SELECT 
+              date_trunc('hour', occurred_at AT TIME ZONE 'Asia/Seoul') + 
+              INTERVAL '10 min' * FLOOR(EXTRACT(minute FROM occurred_at AT TIME ZONE 'Asia/Seoul') / 10) AS time_slot,
+              COUNT(*)::int AS count
+            FROM sales
+            WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+            GROUP BY 1
+          ),
+          prod_agg AS (
+            SELECT 
+              date_trunc('hour', occurred_at AT TIME ZONE 'Asia/Seoul') + 
+              INTERVAL '10 min' * FLOOR(EXTRACT(minute FROM occurred_at AT TIME ZONE 'Asia/Seoul') / 10) AS time_slot,
+              COUNT(*)::int AS count
+            FROM production
+            WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+            GROUP BY 1
+          ),
+          disc_agg AS (
+            SELECT 
+              date_trunc('hour', occurred_at AT TIME ZONE 'Asia/Seoul') + 
+              INTERVAL '10 min' * FLOOR(EXTRACT(minute FROM occurred_at AT TIME ZONE 'Asia/Seoul') / 10) AS time_slot,
+              COUNT(*)::int AS count
+            FROM discounts
+            WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+            GROUP BY 1
+          ),
+          runs_agg AS (
+            SELECT 
+              date_trunc('hour', started_at AT TIME ZONE 'Asia/Seoul') + 
+              INTERVAL '10 min' * FLOOR(EXTRACT(minute FROM started_at AT TIME ZONE 'Asia/Seoul') / 10) AS time_slot,
+              COUNT(*)::int AS total_runs,
+              COUNT(CASE WHEN status = 'FAILED' THEN 1 END)::int AS failed_runs,
+              COALESCE(SUM(failed_count), 0)::int AS failed_records,
+              COALESCE(SUM(quarantined_count), 0)::int AS quarantined_records
+            FROM ingestion_runs
+            WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+            GROUP BY 1
+          )
+          SELECT 
+            to_char(s.slot_start AT TIME ZONE 'Asia/Seoul', 'HH24:MI') AS time,
+            COALESCE(sa.count, 0)::int AS sales,
+            COALESCE(pa.count, 0)::int AS production,
+            COALESCE(da.count, 0)::int AS discounts,
+            COALESCE(ra.total_runs, 0)::int AS total_runs,
+            COALESCE(ra.failed_runs, 0)::int AS failed_runs,
+            COALESCE(ra.failed_records, 0)::int AS failed_records,
+            COALESCE(ra.quarantined_records, 0)::int AS quarantined_records
+          FROM slots s
+          LEFT JOIN sales_agg sa ON (s.slot_start AT TIME ZONE 'Asia/Seoul') = sa.time_slot
+          LEFT JOIN prod_agg pa ON (s.slot_start AT TIME ZONE 'Asia/Seoul') = pa.time_slot
+          LEFT JOIN disc_agg da ON (s.slot_start AT TIME ZONE 'Asia/Seoul') = da.time_slot
+          LEFT JOIN runs_agg ra ON (s.slot_start AT TIME ZONE 'Asia/Seoul') = ra.time_slot
+          ORDER BY s.slot_start ASC;
+        `, [targetDate]),
+
+        options.pool.query(`
+          SELECT
+            COALESCE((SELECT COUNT(*) FROM sales WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS total_sales,
+            COALESCE((SELECT COUNT(*) FROM production WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS total_production,
+            COALESCE((SELECT COUNT(*) FROM discounts WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS total_discounts,
+            COALESCE((SELECT COUNT(*) FROM ingestion_runs WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS total_runs,
+            COALESCE((SELECT COUNT(*) FROM ingestion_runs WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date AND status = 'FAILED'), 0)::int AS failed_runs,
+            COALESCE((SELECT SUM(failed_count) FROM ingestion_runs WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS failed_records,
+            COALESCE((SELECT SUM(quarantined_count) FROM ingestion_runs WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS quarantined_records;
+        `, [targetDate]),
+      ]);
+
+      const summary = summaryRes.rows[0] || {};
+      summary.total_records = Number(summary.total_sales || 0) + Number(summary.total_production || 0) + Number(summary.total_discounts || 0);
+
+      return reply.send({
+        date: targetDate,
+        today: todayKst,
+        currentTime: currentHourMin,
+        slots: slotsRes.rows,
+        summary,
+      });
     } catch (err) {
       request.log.warn({ event: 'heatmap_query_failed', err });
       return reply.code(500).send({ error: 'Heatmap query failed' });
