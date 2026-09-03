@@ -944,6 +944,53 @@
       }
     });
 
+    var today = todayDateStr || kstDate(new Date());
+    var todayRow = dataMap[today];
+    var todayHasFailure = todayRow && (Number(todayRow.failed_runs || 0) > 0 || Number(todayRow.failed_records || 0) > 0);
+
+    // 0. 오늘(D-Day) 실시간 집중 관제 카드 채우기
+    var todayLabelEl = document.getElementById('today-full-label');
+    var todayRecsEl = document.getElementById('today-recs-val');
+    var todaySalesEl = document.getElementById('today-sales-val');
+    var todayProdEl = document.getElementById('today-prod-val');
+    var todayDiscEl = document.getElementById('today-disc-val');
+    var todayIntegrityEl = document.getElementById('today-integrity-badge');
+
+    if (todayLabelEl) {
+      var dObj = new Date(today + 'T00:00:00+09:00');
+      var dayStr = ['일', '월', '화', '수', '목', '금', '토'][dObj.getDay()];
+      todayLabelEl.textContent = today.slice(0, 4) + '년 ' + Number(today.slice(5, 7)) + '월 ' + Number(today.slice(8, 10)) + '일 (' + dayStr + ') · 오늘 실시간 수집 집중 현황';
+    }
+    if (todayRecsEl) todayRecsEl.textContent = (todayRow ? Number(todayRow.total || 0).toLocaleString('ko-KR') : '0') + '건';
+    if (todaySalesEl) todaySalesEl.textContent = (todayRow ? Number(todayRow.sales || 0).toLocaleString('ko-KR') : '0') + '건';
+    if (todayProdEl) todayProdEl.textContent = (todayRow ? Number(todayRow.production || 0).toLocaleString('ko-KR') : '0') + '건';
+    if (todayDiscEl) todayDiscEl.textContent = (todayRow ? Number(todayRow.discounts || 0).toLocaleString('ko-KR') : '0') + '건';
+    if (todayIntegrityEl) {
+      if (todayHasFailure) {
+        todayIntegrityEl.textContent = '⚠️ 실패 ' + Number(todayRow.failed_runs || todayRow.failed_records) + '건 감지';
+        todayIntegrityEl.style.color = '#ef4444';
+      } else {
+        todayIntegrityEl.textContent = '✓ 실패 0건 (100% 정상 수집)';
+        todayIntegrityEl.style.color = '#4ade80';
+      }
+    }
+
+    var todayBtn = document.getElementById('today-reprocess-quick-btn');
+    if (todayBtn && !todayBtn._bound) {
+      todayBtn._bound = true;
+      todayBtn.addEventListener('click', function () {
+        var fromInput = document.getElementById('date-from');
+        var toInput = document.getElementById('date-to');
+        if (fromInput && toInput) {
+          fromInput.value = today + 'T00:00';
+          toInput.value = today + 'T23:59';
+          showToast('오늘(' + today + ') 날짜가 수동 재수집 일시로 입력되었습니다.');
+          var form = document.getElementById('reprocessing-form');
+          if (form) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      });
+    }
+
     // 1. KPI 지표 갱신 (실패/무결성 중심)
     var successRateEl = document.getElementById('hm-success-rate');
     var todayStatusEl = document.getElementById('hm-today-status');
@@ -958,9 +1005,6 @@
       successRateEl.style.color = Number(successRate) >= 99 ? '#4ade80' : '#f87171';
     }
 
-    var today = todayDateStr || kstDate(new Date());
-    var todayRow = dataMap[today];
-    var todayHasFailure = todayRow && (Number(todayRow.failed_runs || 0) > 0 || Number(todayRow.failed_records || 0) > 0);
     if (todayStatusEl) {
       if (todayHasFailure) {
         todayStatusEl.textContent = '⚠️ 오류 발생 (' + Number(todayRow.failed_runs || todayRow.failed_records) + '건)';
@@ -991,12 +1035,13 @@
       }
     }
 
-    // 2. 날짜 기준: '오늘(today)' 기준으로 달력 주차 계산
+    // 2. 더 넓고 큼직한 타일 & 오늘 기준 상대 타임라인 렌더링
     var end = new Date(today + 'T00:00:00+09:00');
     var endDayOfWeek = end.getDay(); // 0 is Sun, 6 is Sat
     var endDate = new Date(end.getTime() + (6 - endDayOfWeek) * DAY_MS);
 
-    var totalWeeks = 15;
+    // 28주차(~200일)로 넓혀 가로 화면에 시원하게 표시
+    var totalWeeks = 28;
     var startDate = new Date(endDate.getTime() - (totalWeeks * 7 - 1) * DAY_MS);
 
     nonZeroValues.sort(function (a, b) { return a - b; });
@@ -1004,39 +1049,58 @@
     var q2 = nonZeroValues[Math.floor(nonZeroValues.length * 0.50)] || 70;
     var q3 = nonZeroValues[Math.floor(nonZeroValues.length * 0.75)] || 200;
 
-    var CELL_SIZE = 13;
-    var CELL_GAP = 3;
-    var STEP = CELL_SIZE + CELL_GAP;
-    var LEFT_PAD = 26;
-    var TOP_PAD = 22;
+    var CELL_SIZE = 19;
+    var CELL_GAP = 5;
+    var STEP = CELL_SIZE + CELL_GAP; // 24px
+    var LEFT_PAD = 36;
+    var TOP_PAD = 42;
 
-    var width = LEFT_PAD + totalWeeks * STEP + 10;
-    var height = TOP_PAD + 7 * STEP + 10;
+    var width = LEFT_PAD + totalWeeks * STEP + 18;
+    var height = TOP_PAD + 7 * STEP + 14;
 
-    var svg = ['<svg width="' + width + '" height="' + height + '" style="font-family: inherit; font-size: 10.5px; user-select: none;">'];
+    var svg = ['<svg width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '" style="font-family: inherit; font-size: 11px; user-select: none; max-width: 100%; display: block;">'];
 
+    // 요일 라벨 (월, 수, 금)
     var dayLabels = { 1: '월', 3: '수', 5: '금' };
     for (var d = 0; d < 7; d++) {
       if (dayLabels[d]) {
-        svg.push('<text x="4" y="' + (TOP_PAD + d * STEP + 10) + '" fill="#64748b" font-weight="500">' + dayLabels[d] + '</text>');
+        svg.push('<text x="8" y="' + (TOP_PAD + d * STEP + 14) + '" fill="#64748b" font-weight="600">' + dayLabels[d] + '</text>');
       }
     }
 
     var curr = new Date(startDate.getTime());
-    var lastMonth = -1;
 
+    // 상단 상대 타임라인 헤더 (월단위 대신 오늘 기준 D-Day)
     for (var w = 0; w < totalWeeks; w++) {
       var x = LEFT_PAD + w * STEP;
+      var weeksAgo = (totalWeeks - 1) - w;
+
+      if (weeksAgo === 0) {
+        svg.push(
+          '<rect x="' + (x - 2) + '" y="' + (TOP_PAD - 4) + '" width="' + (CELL_SIZE + 4) + '" height="' + (7 * STEP + 8) + '" rx="5" fill="rgba(56, 189, 248, 0.08)" stroke="rgba(56, 189, 248, 0.3)" stroke-width="1"/>' +
+          '<rect x="' + (x - 16) + '" y="6" width="' + (CELL_SIZE + 32) + '" height="22" rx="4" fill="#0284c7"/>' +
+          '<text x="' + (x + CELL_SIZE / 2) + '" y="21" fill="#ffffff" font-size="11" font-weight="700" text-anchor="middle">📍 오늘</text>' +
+          '<line x1="' + (x + CELL_SIZE / 2) + '" y1="28" x2="' + (x + CELL_SIZE / 2) + '" y2="' + (TOP_PAD - 6) + '" stroke="#38bdf8" stroke-width="2"/>'
+        );
+      } else if (weeksAgo === 1) {
+        svg.push('<text x="' + (x + CELL_SIZE / 2) + '" y="' + (TOP_PAD - 10) + '" fill="#38bdf8" font-size="11" font-weight="600" text-anchor="middle">1주 전</text>');
+      } else if (weeksAgo === 2) {
+        svg.push('<text x="' + (x + CELL_SIZE / 2) + '" y="' + (TOP_PAD - 10) + '" fill="#94a3b8" font-size="11" font-weight="600" text-anchor="middle">2주 전</text>');
+      } else if (weeksAgo === 4) {
+        svg.push('<text x="' + (x + CELL_SIZE / 2) + '" y="' + (TOP_PAD - 10) + '" fill="#94a3b8" font-size="11" font-weight="600" text-anchor="middle">D-30</text>');
+      } else if (weeksAgo === 8) {
+        svg.push('<text x="' + (x + CELL_SIZE / 2) + '" y="' + (TOP_PAD - 10) + '" fill="#94a3b8" font-size="11" font-weight="600" text-anchor="middle">D-60</text>');
+      } else if (weeksAgo === 13) {
+        svg.push('<text x="' + (x + CELL_SIZE / 2) + '" y="' + (TOP_PAD - 10) + '" fill="#94a3b8" font-size="11" font-weight="600" text-anchor="middle">D-90</text>');
+      } else if (weeksAgo === 17) {
+        svg.push('<text x="' + (x + CELL_SIZE / 2) + '" y="' + (TOP_PAD - 10) + '" fill="#64748b" font-size="10.5" font-weight="500" text-anchor="middle">D-120</text>');
+      } else if (weeksAgo === 25) {
+        svg.push('<text x="' + (x + CELL_SIZE / 2) + '" y="' + (TOP_PAD - 10) + '" fill="#64748b" font-size="10.5" font-weight="500" text-anchor="middle">D-180</text>');
+      }
 
       for (var d = 0; d < 7; d++) {
         var y = TOP_PAD + d * STEP;
         var dateStr = kstDate(curr);
-        var m = curr.getMonth();
-
-        if (d === 0 && m !== lastMonth) {
-          lastMonth = m;
-          svg.push('<text x="' + x + '" y="' + (TOP_PAD - 7) + '" fill="#94a3b8" font-weight="600">' + (m + 1) + '월</text>');
-        }
 
         var isToday = (dateStr === today);
         var isFuture = (dateStr > today);
@@ -1057,7 +1121,7 @@
         } else if (hasFailure) {
           color = '#ef4444';
           stroke = '#f87171';
-          strokeWidth = '1.5';
+          strokeWidth = '2';
         } else if (heatmapMode === 'failures') {
           color = val > 0 ? '#064e3b' : '#161b22';
         } else if (heatmapMode === 'volume') {
@@ -1076,7 +1140,7 @@
 
         if (isToday) {
           stroke = '#38bdf8';
-          strokeWidth = '2';
+          strokeWidth = '2.5';
         }
 
         var dayName = ['일', '월', '화', '수', '목', '금', '토'][curr.getDay()];
@@ -1101,7 +1165,7 @@
         }
 
         svg.push(
-          '<rect class="heatmap-cell" x="' + x + '" y="' + y + '" width="' + CELL_SIZE + '" height="' + CELL_SIZE + '" rx="2" ' +
+          '<rect class="heatmap-cell" x="' + x + '" y="' + y + '" width="' + CELL_SIZE + '" height="' + CELL_SIZE + '" rx="3" ' +
           'fill="' + color + '" data-date="' + dateStr + '" data-failure="' + (hasFailure ? 'true' : 'false') + '" data-val="' + val + '" ' +
           'style="cursor: ' + (isFuture ? 'default' : 'pointer') + '; transition: stroke 0.15s, transform 0.1s;" ' +
           'stroke="' + stroke + '" stroke-width="' + strokeWidth + '">' +
@@ -1124,11 +1188,11 @@
 
       cell.addEventListener('mouseenter', function () {
         cell.setAttribute('stroke', '#38bdf8');
-        cell.setAttribute('stroke-width', '2');
+        cell.setAttribute('stroke-width', '2.5');
       });
       cell.addEventListener('mouseleave', function () {
         cell.setAttribute('stroke', isCellToday ? '#38bdf8' : (cell.getAttribute('data-failure') === 'true' ? '#f87171' : 'rgba(255,255,255,0.06)'));
-        cell.setAttribute('stroke-width', isCellToday ? '2' : '1');
+        cell.setAttribute('stroke-width', isCellToday ? '2.5' : '1');
       });
       cell.addEventListener('click', function () {
         var fromInput = document.getElementById('date-from');
