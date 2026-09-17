@@ -5,14 +5,19 @@ services:
     networks:
       - default
       - traefik
+      - postgres
     labels:
+      - sablier.enable=true
+      - sablier.group=looker-demo
       - traefik.enable=true
+      - traefik.docker.allownonrunning=true
       - traefik.docker.network=traefik_default
       - traefik.http.routers.looker-demo-app.rule=Host(`looker-demo.devfor.link`)
       - traefik.http.routers.looker-demo-app.entrypoints=web,websecure
       - traefik.http.routers.looker-demo-app.tls=true
       - traefik.http.routers.looker-demo-app.priority=100
       - traefik.http.routers.looker-demo-app.service=looker-demo-app
+      - traefik.http.routers.looker-demo-app.middlewares=sablier-looker-demo@file
       - traefik.http.services.looker-demo-app.loadbalancer.server.port=3000
 
   grafana:
@@ -22,8 +27,12 @@ services:
     networks:
       - default
       - traefik
+      - postgres
     labels:
+      - sablier.enable=true
+      - sablier.group=looker-demo
       - traefik.enable=true
+      - traefik.docker.allownonrunning=true
       - traefik.docker.network=traefik_default
       - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.address=http://app:3000/auth/grafana-forward
       - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.trustForwardHeader=true
@@ -32,7 +41,7 @@ services:
       - traefik.http.routers.looker-demo-grafana.entrypoints=web,websecure
       - traefik.http.routers.looker-demo-grafana.tls=true
       - traefik.http.routers.looker-demo-grafana.priority=200
-      - traefik.http.routers.looker-demo-grafana.middlewares=looker-demo-grafana-auth
+      - traefik.http.routers.looker-demo-grafana.middlewares=sablier-looker-demo@file,looker-demo-grafana-auth
       - traefik.http.routers.looker-demo-grafana.service=looker-demo-grafana
       - traefik.http.services.looker-demo-grafana.loadbalancer.server.port=3000
 
@@ -40,3 +49,6 @@ networks:
   traefik:
     external: true
     name: traefik_default
+  postgres:
+    external: true
+    name: postgres_default

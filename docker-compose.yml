@@ -1,31 +1,9 @@
 services:
-  postgres:
-    image: postgres:16-bookworm
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-pos_scm}
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}
-      GRAFANA_READER_PASSWORD: ${GRAFANA_READER_PASSWORD:?GRAFANA_READER_PASSWORD is required}
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready --username postgres --dbname \"$${POSTGRES_DB}\""]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-      start_period: 5s
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./docker/postgres/init-users.sh:/docker-entrypoint-initdb.d/001-users.sh:ro
-
   app:
     build:
       context: .
       dockerfile: Dockerfile
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
+    restart: "no"
     environment:
       PGHOST: postgres
       PGPORT: 5432
@@ -52,13 +30,14 @@ services:
       start_period: 10s
     ports:
       - "${APP_HOST_BIND:-127.0.0.1}:${APP_HOST_PORT:-3000}:3000"
+    networks:
+      - default
+      - postgres
 
   grafana:
     image: grafana/grafana:13.2.0
-    restart: unless-stopped
+    restart: "no"
     depends_on:
-      postgres:
-        condition: service_healthy
       app:
         condition: service_healthy
     environment:
@@ -89,7 +68,15 @@ services:
       - ./grafana/provisioning/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
       - ./grafana/provisioning/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      - default
+      - postgres
 
 volumes:
-  postgres_data:
   grafana_data:
+
+networks:
+  default:
+  postgres:
+    external: true
+    name: postgres_default
