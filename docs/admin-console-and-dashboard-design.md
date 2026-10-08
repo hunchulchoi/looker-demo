@@ -32,7 +32,7 @@
 - **파라미터 입력:** 웹 표준 HTML Form (데이터 종류, 시작/종료 일시, 지점 선택). 파일(CSV/Excel) 업로드는 지원하지 않는다.
 - **분석 다운로드:** 인증된 운영자는 KST 기간(최대 366일), 지점, 카테고리, 데이터 종류를 선택해 Grafana와 동일한 집계 뷰를 `.xlsx`로 내려받는다. 원본 payload와 개인정보성 원문은 포함하지 않으며 시트당 50,000행을 상한으로 한다.
 - **네트워크 및 프록시:** 애플리케이션 단일 포트(`:3000/admin`) 및 Grafana 포트(`:3001`) 직접 바인딩 구조. 필수 리버스 프록시 연동은 제외한다.
-- **자동 갱신 주기:** 운영 대시보드 및 Grafana 전 대시보드는 10초 주기 자동 새로고침(Auto-refresh)을 표준으로 한다.
+- **자동 갱신 주기:** 운영 대시보드 및 Grafana 전 대시보드는 10분 수집 주기에 최적화된 1분 주기 자동 새로고침(Auto-refresh: `1m`)을 표준으로 한다.
 
 ---
 
@@ -329,7 +329,7 @@ sequenceDiagram
 
 ## 8. Grafana 5대 대시보드 패널 계층 및 쿼리 명세 (Task 6)
 
-모든 대시보드는 **Grafana OSS 12** 기반으로 프로비저닝되며, 10초 주기 자동 새로고침(`"refresh": "10s"`), 공통 템플릿 변수(`$store`, `$category`), 시간 범위 매크로(`$__timeFilter`)를 지원한다.
+모든 대시보드는 **Grafana OSS 12** 기반으로 프로비저닝되며, 10분 수집 주기에 맞춘 1분 주기 자동 새로고침(`"refresh": "1m"`), 공통 템플릿 변수(`$store`, `$category`), 시간 범위 매크로(`$__timeFilter`)를 지원한다.
 
 ```text
 [Grafana 5대 대시보드 전체 패널 구성 매트릭스]
@@ -458,7 +458,7 @@ sequenceDiagram
    - 키보드 접근성 및 포커스 제어 (SC 2.1.1 Keyboard, SC 2.4.7 Focus Visible): 대화형 요소 포커스 링 의무화 및 모달 다이얼로그 포커스 트랩.<br>
    - *출처:* [W3C WCAG 2.1 Recommendation](https://www.w3.org/TR/WCAG21/)
 2. **Grafana OSS 12 Dashboard & Provisioning Specification:**<br>
-   - 대시보드 스키마 버전, 패널 사양 (`stat`, `timeseries`, `barchart`, `table`, `gauge`, `piechart`), 10초 자동 갱신 `"refresh": "10s"` 표준.<br>
+   - 대시보드 스키마 버전, 패널 사양 (`stat`, `timeseries`, `barchart`, `table`, `gauge`, `piechart`), 1분 자동 갱신 `"refresh": "1m"` 표준.<br>
    - 템플릿 변수 매크로 `$__timeFilter(column)` 및 읽기 전용 PostgreSQL 데이터 소스 프로비저닝 구조.<br>
    - *출처:* [Grafana Dashboards Documentation](https://grafana.com/docs/grafana/latest/dashboards/)
 3. **PostgreSQL 16 Date/Time & Security Standards:**<br>

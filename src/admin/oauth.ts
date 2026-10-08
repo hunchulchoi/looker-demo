@@ -200,14 +200,24 @@ export function registerGoogleOAuthRoutes(app: FastifyInstance, options: GoogleO
       }
 
       // Check if user already exists
-      const existingUser = await options.pool.query<{ id: number; name: string; department: string }>(
-        'SELECT id, name, department FROM app_users WHERE user_hash = $1',
+      const existingUser = await options.pool.query<{ id: number; name: string; department: string; status: string }>(
+        'SELECT id, name, department, status FROM app_users WHERE user_hash = $1',
         [userHash],
       );
 
       if (existingUser.rows.length > 0) {
         const user = existingUser.rows[0];
-        await options.pool.query('UPDATE app_users SET last_login_at = NOW() WHERE id = $1', [user.id]);
+        if (user.status === 'BLOCKED') {
+          request.log.warn({ event: 'blocked_user_login_attempt', userId: user.id, name: user.name });
+          return reply
+            .headers({ 'set-cookie': clearOauthCookies })
+            .redirect('/admin?error=account_blocked');
+        }
+
+        await options.pool.query(
+          'UPDATE app_users SET last_login_at = NOW(), email = COALESCE($2, email) WHERE id = $1',
+          [user.id, userInfo.email || null],
+        );
 
         const session = options.auth.createSession(`${user.name} (${user.department})`);
         return reply
@@ -271,10 +281,10 @@ export function registerGoogleOAuthRoutes(app: FastifyInstance, options: GoogleO
     }
 
     try {
-      // Upsert into app_users
+      // Upsert into app_users with default auto-approval
       await options.pool.query(
-        `INSERT INTO app_users (user_hash, name, department, created_at, last_login_at)
-         VALUES ($1, $2, $3, NOW(), NOW())
+        `INSERT INTO app_users (user_hash, name, department, status, approved_at, created_at, last_login_at)
+         VALUES ($1, $2, $3, 'APPROVED', NOW(), NOW(), NOW())
          ON CONFLICT (user_hash) 
          DO UPDATE SET name = EXCLUDED.name, department = EXCLUDED.department, last_login_at = NOW()`,
         [userHash, name.trim(), department.trim()],
@@ -347,4 +357,81 @@ export function registerGoogleOAuthRoutes(app: FastifyInstance, options: GoogleO
     }
     return reply.send({ actor });
   });
+
+  // 6. User Management: List Users
+  app.get('/admin/api/users', async (request: FastifyRequest, reply: FastifyReply) => {
+    const actor = options.auth.actorFromCookie(request.headers.cookie);
+    if (!actor) {
+      return reply.code(401).send({ code: 'UNAUTHENTICATED', message: '로그인이 필요합니다.' });
+    }
+
+    if (!options.pool) {
+      return reply.code(503).send({ error: 'Database unavailable' });
+    }
+
+    try {
+      const result = await options.pool.query(
+        `SELECT id, name, department, email, status, role, created_at, last_login_at, approved_at, blocked_at 
+         FROM app_users 
+         ORDER BY created_at DESC`,
+      );
+      return reply.send({ users: result.rows });
+    } catch (err: unknown) {
+      request.log.error({ event: 'list_users_error', error: err instanceof Error ? err.message : String(err) });
+      return reply.code(500).send({ error: '회원 목록 조회 중 오류가 발생했습니다.' });
+    }
+  });
+
+  // 7. User Management: Update User Status (Approve / Block)
+  const updateStatusSchema = z.object({
+    status: z.enum(['APPROVED', 'BLOCKED', 'PENDING']),
+  });
+
+  async function handleStatusUpdate(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    const actor = options.auth.actorFromCookie(request.headers.cookie);
+    if (!actor) {
+      return reply.code(401).send({ code: 'UNAUTHENTICATED', message: '로그인이 필요합니다.' });
+    }
+
+    if (!options.pool) {
+      return reply.code(503).send({ error: 'Database unavailable' });
+    }
+
+    const userId = Number(request.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return reply.code(400).send({ error: '유효하지 않은 사용자 ID입니다.' });
+    }
+
+    const parsed = updateStatusSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: '유효하지 않은 상태 값입니다.', details: parsed.error.issues });
+    }
+
+    const { status } = parsed.data;
+
+    try {
+      let query = '';
+      if (status === 'APPROVED') {
+        query = 'UPDATE app_users SET status = $1, approved_at = NOW(), blocked_at = NULL WHERE id = $2 RETURNING *';
+      } else if (status === 'BLOCKED') {
+        query = 'UPDATE app_users SET status = $1, blocked_at = NOW() WHERE id = $2 RETURNING *';
+      } else {
+        query = 'UPDATE app_users SET status = $1 WHERE id = $2 RETURNING *';
+      }
+
+      const result = await options.pool.query(query, [status, userId]);
+      if (result.rows.length === 0) {
+        return reply.code(404).send({ error: '사용자를 찾을 수 없습니다.' });
+      }
+
+      request.log.info({ event: 'user_status_changed', actor, targetUserId: userId, newStatus: status });
+      return reply.send({ success: true, user: result.rows[0] });
+    } catch (err: unknown) {
+      request.log.error({ event: 'update_user_status_error', error: err instanceof Error ? err.message : String(err) });
+      return reply.code(500).send({ error: '사용자 상태 변경 중 오류가 발생했습니다.' });
+    }
+  }
+
+  app.patch('/admin/api/users/:id/status', handleStatusUpdate);
+  app.post('/admin/api/users/:id/status', handleStatusUpdate);
 }

@@ -86,17 +86,21 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
   });
 
   app.get('/admin', async (_request, reply) => reply
-    .header('Content-Security-Policy', "default-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' data:; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    .header('Content-Security-Policy', "default-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; img-src 'self' data:; frame-src 'self' https://lookerstudio.google.com https://datastudio.google.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     .header('X-Content-Type-Options', 'nosniff')
     .header('Referrer-Policy', 'no-referrer')
     .type('text/html; charset=utf-8')
     .send(html));
   app.get('/admin/app.js', async (_request, reply) => reply
-    .header('Cache-Control', 'no-store')
+    .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+    .header('Pragma', 'no-cache')
+    .header('Expires', '0')
     .type('application/javascript; charset=utf-8')
     .send(javascript));
   app.get('/admin/styles.css', async (_request, reply) => reply
-    .header('Cache-Control', 'no-store')
+    .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+    .header('Pragma', 'no-cache')
+    .header('Expires', '0')
     .type('text/css; charset=utf-8')
     .send(stylesheet));
 
@@ -137,6 +141,25 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
   app.get('/privacy-policy', sendPrivacyHtml);
   app.get('/privacy.html', sendPrivacyHtml);
   app.get('/admin/privacy', sendPrivacyHtml);
+
+  // Favicons
+  const faviconIco = readFileSync(join(publicDirectory, 'favicon.ico'));
+  const faviconSvg = readFileSync(join(publicDirectory, 'favicon.svg'), 'utf8');
+
+  const sendFaviconIco = async (_request: FastifyRequest, reply: FastifyReply) => reply
+    .header('Cache-Control', 'public, max-age=86400')
+    .type('image/x-icon')
+    .send(faviconIco);
+
+  const sendFaviconSvg = async (_request: FastifyRequest, reply: FastifyReply) => reply
+    .header('Cache-Control', 'public, max-age=86400')
+    .type('image/svg+xml')
+    .send(faviconSvg);
+
+  app.get('/favicon.ico', sendFaviconIco);
+  app.get('/favicon.svg', sendFaviconSvg);
+  app.get('/admin/favicon.ico', sendFaviconIco);
+  app.get('/admin/favicon.svg', sendFaviconSvg);
 
   app.get('/admin/api/looker/data', async (request, reply) => {
     const query = request.query as { from?: string; to?: string };

@@ -1,0 +1,123 @@
+# devfor.link 배포용 (Portainer Git 스택) — looker-demo.devfor.link
+# 로컬 실행은 docker-compose.yml + .env 사용.
+#
+# Portainer Environment variables:
+#   APP_DB_PASSWORD / ADMIN_PASSWORD_HASH / GRAFANA_ADMIN_USER /
+#   GRAFANA_ADMIN_PASSWORD / GRAFANA_READER_PASSWORD — 필수
+#   GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET — Google OAuth (선택)
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: pos_scm
+      PGPASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}
+      PGDATABASE: ${POSTGRES_DB:-pos_scm}
+      PORT: 3000
+      MOCK_SEED: ${MOCK_SEED:-pos-scm-demo}
+      MOCK_ERROR_RATE: ${MOCK_ERROR_RATE:-0}
+      MOCK_LATENCY_MS: ${MOCK_LATENCY_MS:-0}
+      MOCK_CLOCK_OFFSET_MS: ${MOCK_CLOCK_OFFSET_MS:-0}
+      GENERATION_INTERVAL_MS: ${GENERATION_INTERVAL_MS:-10000}
+      OVERLAP_MINUTES: ${OVERLAP_MINUTES:-10}
+      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:?ADMIN_PASSWORD_HASH is required}
+      ADMIN_SECURE_COOKIES: "true"
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      APP_BASE_URL: ${APP_BASE_URL:-https://looker-demo.devfor.link}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    networks:
+      - default
+      - traefik
+      - postgres
+    labels:
+      - sablier.enable=true
+      - sablier.group=looker-demo
+      - traefik.enable=true
+      - traefik.docker.allownonrunning=true
+      - traefik.docker.network=traefik_default
+      - traefik.http.routers.looker-demo-app.rule=Host(`looker-demo.devfor.link`)
+      - traefik.http.routers.looker-demo-app.entrypoints=web,websecure
+      - traefik.http.routers.looker-demo-app.tls=true
+      - traefik.http.routers.looker-demo-app.tls.certresolver=letsencrypt
+      - traefik.http.routers.looker-demo-app.priority=100
+      - traefik.http.routers.looker-demo-app.service=looker-demo-app
+      - traefik.http.routers.looker-demo-app.middlewares=crowdsec-bouncer@file,global-ratelimit@file,sablier-looker-demo@file
+      - traefik.http.services.looker-demo-app.loadbalancer.server.port=3000
+
+  grafana:
+    image: grafana/grafana:13.2.0
+    restart: "no"
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?GRAFANA_ADMIN_USER is required}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_GOOGLE_ENABLED: "false"
+      GF_AUTH_PROXY_ENABLED: "true"
+      GF_AUTH_PROXY_HEADER_NAME: "X-WEBAUTH-USER"
+      GF_AUTH_PROXY_HEADER_PROPERTY: "username"
+      GF_AUTH_PROXY_AUTO_SIGN_UP: "true"
+      GF_AUTH_PROXY_HEADERS: "Name:X-WEBAUTH-NAME"
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: "Editor"
+      GRAFANA_READER_PASSWORD: ${GRAFANA_READER_PASSWORD:?GRAFANA_READER_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-pos_scm}
+      GF_SERVER_ROOT_URL: "https://looker-demo.devfor.link/grafana/"
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:3000/grafana/api/health || wget -q -O - http://127.0.0.1:3000/api/health | grep -q '\"database\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      - ./grafana/provisioning/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ./grafana/provisioning/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      - default
+      - traefik
+      - postgres
+    labels:
+      - sablier.enable=true
+      - sablier.group=looker-demo
+      - traefik.enable=true
+      - traefik.docker.allownonrunning=true
+      - traefik.docker.network=traefik_default
+      - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.address=http://app:3000/auth/grafana-forward
+      - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.trustForwardHeader=true
+      - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.authResponseHeaders=X-WEBAUTH-USER,X-WEBAUTH-NAME
+      - traefik.http.routers.looker-demo-grafana.rule=Host(`looker-demo.devfor.link`) && PathPrefix(`/grafana`)
+      - traefik.http.routers.looker-demo-grafana.entrypoints=web,websecure
+      - traefik.http.routers.looker-demo-grafana.tls=true
+      - traefik.http.routers.looker-demo-grafana.tls.certresolver=letsencrypt
+      - traefik.http.routers.looker-demo-grafana.priority=200
+      - traefik.http.routers.looker-demo-grafana.middlewares=crowdsec-bouncer@file,global-ratelimit@file,sablier-looker-demo@file,looker-demo-grafana-auth
+      - traefik.http.routers.looker-demo-grafana.service=looker-demo-grafana
+      - traefik.http.services.looker-demo-grafana.loadbalancer.server.port=3000
+
+volumes:
+  grafana_data:
+
+networks:
+  traefik:
+    external: true
+    name: traefik_default
+  postgres:
+    external: true
+    name: postgres_default

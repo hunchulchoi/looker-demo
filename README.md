@@ -62,10 +62,11 @@ docker compose ps
 | --- | --- | --- |
 | 앱 상태 | <http://localhost:13000/health> | 없음 |
 | 재수집·Excel 운영 콘솔 | <http://localhost:13000/admin> | 2.2에서 입력한 원본 비밀번호 |
+| Looker Studio 클라우드 임베드 | <http://localhost:13000/admin#lookerstudio> | 2.2에서 입력한 원본 비밀번호 |
 | Looker 웹 대시보드 | <http://localhost:13000/looker> | 없음 (인증 불필요) |
 | Grafana 대시보드 | <http://localhost:13001/grafana/> | 없음 (익명 뷰어 기본 활성화) |
 
-Grafana에서 **Dashboards → POS·SCM 관제** 폴더를 열면 통합, 매출, 생산, 할인, 운영 대시보드 5개가 보이며, Looker Studio 웹 대시보드(`/looker`)에서도 동일한 5대 대시보드를 인터랙티브하게 확인하실 수 있습니다. 자세한 연동 및 명세는 [Looker Studio 가이드](docs/looker-studio-guide.md)를 참고하세요.
+Grafana에서 **Dashboards → POS·SCM 관제** 폴더를 열면 통합, 매출, 생산, 할인, 운영 대시보드 5개가 보이며, Looker Studio 웹 대시보드(`/looker`) 및 운영 콘솔 내 Looker Studio 임베드 탭(`/admin#lookerstudio`)에서도 동일한 5대 대시보드를 인터랙티브하게 확인하실 수 있습니다. 자세한 연동 및 명세는 [Looker Studio 가이드](docs/looker-studio-guide.md)를 참고하세요.
 
 ### Traefik 운영 배포
 
@@ -78,6 +79,7 @@ docker compose -f docker-compose.yml -f compose.traefik.yml up -d --build
 
 - 기본 루트: <https://looker-demo.devfor.link/> (→ `/admin` 자동 리다이렉트)
 - 데이터 운영 콘솔: <https://looker-demo.devfor.link/admin>
+- Looker Studio 클라우드 임베드: <https://looker-demo.devfor.link/admin#lookerstudio>
 - Looker 웹 대시보드: <https://looker-demo.devfor.link/looker>
 - Grafana 관제 대시보드: <https://looker-demo.devfor.link/grafana>
 - PostgreSQL은 외부 네트워크에 직접 노출하지 않고 읽기 전용 뷰 및 터널을 통해 안전하게 중계합니다.
@@ -135,6 +137,8 @@ git diff --check
 
 ## 6. 문서 지도
 
+- [시스템 구성도](docs/system-architecture.md)
+- [데이터 수집 프로세스](docs/data-collection-process.md)
 - [요구사항 및 추적표](docs/requirements.md)
 - [실 API 연동·필드 매핑·복구 설계](docs/data-integration.md)
 - [배포·재수집·백업·장애 운영 매뉴얼](docs/operations.md)

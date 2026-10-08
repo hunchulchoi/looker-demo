@@ -145,9 +145,9 @@ describe('Grafana dashboards', () => {
     expect(new Set(dashboards.map(({ dashboard }) => dashboard.title)).size).toBe(5);
   });
 
-  it('uses KST, ten-second refresh, and common store/category variables everywhere', async () => {
+  it('uses KST, one-minute refresh, and common store/category variables everywhere', async () => {
     for (const { dashboard } of await loadDashboards()) {
-      expect(dashboard.refresh).toBe('10s');
+      expect(dashboard.refresh).toBe('1m');
       expect(dashboard.timezone).toBe('Asia/Seoul');
       expect(dashboard.schemaVersion).toBeGreaterThanOrEqual(40);
       expect(dashboard.templating.list.map(({ name }) => name)).toEqual(['store', 'category']);

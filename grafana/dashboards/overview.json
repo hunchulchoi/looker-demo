@@ -50,7 +50,7 @@
       "targets": [{ "refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT store_name AS \"지점\", SUM(net_sales) AS \"순매출액\", COALESCE(SUM(produced_quantity) * 100.0 / NULLIF(SUM(planned_quantity), 0), 0) AS \"생산 달성률\", COALESCE(SUM(discount_amount) * 100.0 / NULLIF(SUM(gross_sales), 0), 0) AS \"할인율\", SUM(transaction_count) AS \"주문 건수\" FROM v_overview_daily WHERE $__timeFilter(date) AND ('__all' IN (${store:sqlstring}) OR store_id IN (${store:sqlstring})) AND ('__all' IN (${category:sqlstring}) OR category IN (${category:sqlstring})) GROUP BY store_name ORDER BY SUM(net_sales) DESC" }]
     }
   ],
-  "refresh": "10s",
+  "refresh": "1m",
   "schemaVersion": 41,
   "tags": ["POS", "SCM", "통합 관제"],
   "templating": { "list": [

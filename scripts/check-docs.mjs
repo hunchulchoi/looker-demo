@@ -10,6 +10,7 @@ import {
 
 const requiredDocuments = [
   'README.md',
+  'docs/system-architecture.md',
   'docs/requirements.md',
   'docs/data-integration.md',
   'docs/operations.md',

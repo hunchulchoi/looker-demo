@@ -132,22 +132,30 @@
     var tabs = document.querySelectorAll('.main-nav-btn');
     var contents = document.querySelectorAll('.main-tab-content');
     var grafanaFrame = document.getElementById('grafana-embed-frame');
-    var grafanaDashBtns = document.querySelectorAll('.grafana-dash-btn');
+    var grafanaDashBtns = document.querySelectorAll('#tab-grafana .grafana-dash-btn');
     var grafanaExternal = document.getElementById('grafana-open-external');
     var openGrafanaTab = document.getElementById('open-grafana-tab');
+    var openLookerStudioTab = document.getElementById('open-lookerstudio-tab');
+    var lookerFrame = document.getElementById('lookerstudio-embed-frame');
+    var lookerReloadBtn = document.getElementById('lookerstudio-reload-btn');
 
     function grafanaUrl(uid, slug) {
-      return '/grafana/d/' + uid + '/' + slug + '?orgId=1&kiosk&theme=dark';
+      var currentTheme = document.documentElement.getAttribute('data-theme') || 'light';
+      var safeUid = (uid && uid !== 'null' && uid !== 'undefined') ? uid : 'pos-scm-overview';
+      var safeSlug = (slug && slug !== 'null' && slug !== 'undefined') ? slug : 'overview';
+      return '/grafana/d/' + safeUid + '/' + safeSlug + '?orgId=1&kiosk&theme=' + currentTheme;
     }
 
     function loadGrafanaDash(uid, slug) {
       if (!grafanaFrame) return;
-      var url = grafanaUrl(uid, slug);
+      var safeUid = (uid && uid !== 'null' && uid !== 'undefined') ? uid : 'pos-scm-overview';
+      var safeSlug = (slug && slug !== 'null' && slug !== 'undefined') ? slug : 'overview';
+      var url = grafanaUrl(safeUid, safeSlug);
       if (grafanaFrame.getAttribute('src') !== url) {
         grafanaFrame.setAttribute('src', url);
       }
       if (grafanaExternal) {
-        grafanaExternal.href = '/grafana/d/' + uid + '/' + slug + '?orgId=1';
+        grafanaExternal.href = '/grafana/d/' + safeUid + '/' + safeSlug + '?orgId=1';
       }
     }
 
@@ -164,10 +172,14 @@
         renderHeatmap();
       }
       if (tabId === 'tab-grafana') {
-        var activeDash = document.querySelector('.grafana-dash-btn.active');
-        var uid = activeDash ? activeDash.getAttribute('data-uid') : 'pos-scm-overview';
-        var slug = activeDash ? activeDash.getAttribute('data-slug') : 'overview';
+        var activeDash = document.querySelector('#tab-grafana .grafana-dash-btn.active') ||
+                         document.querySelector('#tab-grafana .grafana-dash-btn[data-uid="pos-scm-overview"]');
+        var uid = (activeDash && activeDash.getAttribute('data-uid')) || 'pos-scm-overview';
+        var slug = (activeDash && activeDash.getAttribute('data-slug')) || 'overview';
         loadGrafanaDash(uid, slug);
+      }
+      if (tabId === 'tab-users') {
+        loadUsers();
       }
       try {
         history.replaceState(null, '', '#' + tabId.replace('tab-', ''));
@@ -188,7 +200,9 @@
           other.classList.toggle('active', on);
           other.setAttribute('aria-selected', on ? 'true' : 'false');
         });
-        loadGrafanaDash(btn.getAttribute('data-uid'), btn.getAttribute('data-slug'));
+        var uid = btn.getAttribute('data-uid') || 'pos-scm-overview';
+        var slug = btn.getAttribute('data-slug') || 'overview';
+        loadGrafanaDash(uid, slug);
       });
     });
 
@@ -198,11 +212,78 @@
       });
     }
 
+    if (openLookerStudioTab) {
+      openLookerStudioTab.addEventListener('click', function () {
+        switchTab('tab-lookerstudio');
+      });
+    }
+
+    if (lookerReloadBtn && lookerFrame) {
+      lookerReloadBtn.addEventListener('click', function () {
+        var curSrc = lookerFrame.getAttribute('src');
+        lookerFrame.setAttribute('src', '');
+        setTimeout(function () {
+          lookerFrame.setAttribute('src', curSrc);
+        }, 50);
+      });
+    }
+
+    var btnViewCloud = document.getElementById('btn-view-cloud');
+    var btnViewBuiltin = document.getElementById('btn-view-builtin');
+    var bannerSwitchBuiltin = document.getElementById('banner-switch-builtin');
+    var guideBanner = document.getElementById('lookerstudio-guide-banner');
+
+    function setLookerView(mode) {
+      if (!lookerFrame) return;
+      if (mode === 'builtin') {
+        lookerFrame.setAttribute('src', '/looker');
+        if (btnViewBuiltin) {
+          btnViewBuiltin.classList.add('active');
+          btnViewBuiltin.setAttribute('aria-selected', 'true');
+        }
+        if (btnViewCloud) {
+          btnViewCloud.classList.remove('active');
+          btnViewCloud.setAttribute('aria-selected', 'false');
+        }
+        if (guideBanner) guideBanner.style.display = 'none';
+      } else {
+        lookerFrame.setAttribute('src', 'https://lookerstudio.google.com/embed/reporting/26f909fc-3e8c-4adb-93f7-e347e98a0e39');
+        if (btnViewCloud) {
+          btnViewCloud.classList.add('active');
+          btnViewCloud.setAttribute('aria-selected', 'true');
+        }
+        if (btnViewBuiltin) {
+          btnViewBuiltin.classList.remove('active');
+          btnViewBuiltin.setAttribute('aria-selected', 'false');
+        }
+        if (guideBanner) guideBanner.style.display = 'flex';
+      }
+    }
+
+    if (btnViewCloud) {
+      btnViewCloud.addEventListener('click', function () { setLookerView('cloud'); });
+    }
+    if (btnViewBuiltin) {
+      btnViewBuiltin.addEventListener('click', function () { setLookerView('builtin'); });
+    }
+    if (bannerSwitchBuiltin) {
+      bannerSwitchBuiltin.addEventListener('click', function () { setLookerView('builtin'); });
+    }
+
     var hash = window.location.hash.replace('#', '');
     if (hash === 'export') switchTab('tab-export');
     else if (hash === 'reports') switchTab('tab-reports');
     else if (hash === 'grafana') switchTab('tab-grafana');
+    else if (hash === 'lookerstudio' || hash === 'looker') switchTab('tab-lookerstudio');
+    else if (hash === 'users' || hash === 'approval') switchTab('tab-users');
     else switchTab('tab-ingestion');
+
+    var usersRefreshBtn = document.getElementById('users-refresh-btn');
+    if (usersRefreshBtn) {
+      usersRefreshBtn.addEventListener('click', function () {
+        loadUsers();
+      });
+    }
   }
 
   async function handleLogin(event) {
@@ -410,6 +491,15 @@
         stopPolling();
         consoleView.hidden = true;
         loginView.hidden = false;
+        var urlParams = new URLSearchParams(window.location.search);
+        var errCode = urlParams.get('error');
+        if (errCode === 'account_blocked') {
+          showError(loginError, '관리자에 의해 이용이 제한(차단)된 계정입니다. 시스템 관리자에게 문의하세요.');
+        } else if (errCode === 'google_cancelled') {
+          showError(loginError, 'Google 로그인이 취소되었습니다.');
+        } else if (errCode) {
+          showError(loginError, '인증 처리 중 오류가 발생했습니다. (' + errCode + ')');
+        }
       } else if (!initial) {
         showToast('서버와의 통신이 원활하지 않습니다. 잠시 후 다시 시도해 주세요.', true);
       }
@@ -1038,6 +1128,8 @@
 
     var svg = ['<svg width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '" style="font-family: inherit; font-size: 11px; user-select: none; display: block;">'];
 
+    var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+
     // 시간 가이드 라인 및 시간 헤더 (1시간 단위 = 6슬롯)
     for (var s = 0; s < 144; s++) {
       var x = LABEL_WIDTH + s * STEP_X;
@@ -1045,8 +1137,8 @@
         var hour = s / 6;
         var hourLabel = String(hour).padStart(2, '0') + ':00';
         svg.push(
-          '<line x1="' + x + '" y1="' + (TOP_PAD - 8) + '" x2="' + x + '" y2="' + (TOP_PAD + items.length * STEP_Y - 4) + '" stroke="rgba(255,255,255,0.06)" stroke-dasharray="2,2"/>' +
-          '<text x="' + x + '" y="' + (TOP_PAD - 12) + '" fill="#94a3b8" font-size="10.5" font-weight="600" text-anchor="' + (hour === 0 ? 'start' : 'middle') + '">' + hourLabel + '</text>'
+          '<line x1="' + x + '" y1="' + (TOP_PAD - 8) + '" x2="' + x + '" y2="' + (TOP_PAD + items.length * STEP_Y - 4) + '" stroke="' + (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)') + '" stroke-dasharray="2,2"/>' +
+          '<text x="' + x + '" y="' + (TOP_PAD - 12) + '" fill="' + (isDark ? '#94a3b8' : '#64748b') + '" font-size="10.5" font-weight="600" text-anchor="' + (hour === 0 ? 'start' : 'middle') + '">' + hourLabel + '</text>'
         );
       }
     }
@@ -1055,10 +1147,10 @@
     if (isToday && currentSlotIndex >= 0 && currentSlotIndex < 144) {
       var curX = LABEL_WIDTH + currentSlotIndex * STEP_X;
       svg.push(
-        '<rect x="' + (curX - 2) + '" y="' + (TOP_PAD - 4) + '" width="' + (CELL_WIDTH + 4) + '" height="' + (items.length * STEP_Y) + '" rx="4" fill="rgba(56, 189, 248, 0.1)" stroke="rgba(56, 189, 248, 0.35)" stroke-width="1"/>' +
+        '<rect x="' + (curX - 2) + '" y="' + (TOP_PAD - 4) + '" width="' + (CELL_WIDTH + 4) + '" height="' + (items.length * STEP_Y) + '" rx="4" fill="rgba(56, 189, 248, 0.12)" stroke="rgba(56, 189, 248, 0.4)" stroke-width="1"/>' +
         '<rect x="' + (curX - 18) + '" y="8" width="' + (CELL_WIDTH + 36) + '" height="20" rx="4" fill="#0284c7"/>' +
         '<text x="' + (curX + CELL_WIDTH / 2) + '" y="22" fill="#ffffff" font-size="10" font-weight="700" text-anchor="middle">📍 NOW (' + currentTime + ')</text>' +
-        '<line x1="' + (curX + CELL_WIDTH / 2) + '" y1="28" x2="' + (curX + CELL_WIDTH / 2) + '" y2="' + (TOP_PAD - 4) + '" stroke="#38bdf8" stroke-width="2"/>'
+        '<line x1="' + (curX + CELL_WIDTH / 2) + '" y1="28" x2="' + (curX + CELL_WIDTH / 2) + '" y2="' + (TOP_PAD - 4) + '" stroke="#0284c7" stroke-width="2"/>'
       );
     }
 
@@ -1069,9 +1161,9 @@
       var totalText = Number(item.total || 0).toLocaleString('ko-KR') + item.unit;
       svg.push(
         '<g class="matrix-row-label" style="cursor: default;">' +
-          '<rect x="4" y="' + y + '" width="' + (LABEL_WIDTH - 12) + '" height="' + CELL_HEIGHT + '" rx="4" fill="rgba(255,255,255,0.02)" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>' +
-          '<text x="14" y="' + (y + 18) + '" fill="#e2e8f0" font-size="12" font-weight="600">' + item.icon + ' ' + item.name + '</text>' +
-          '<text x="' + (LABEL_WIDTH - 20) + '" y="' + (y + 18) + '" fill="#38bdf8" font-size="11" font-weight="700" font-family="\'JetBrains Mono\', monospace" text-anchor="end">' + totalText + '</text>' +
+          '<rect x="4" y="' + y + '" width="' + (LABEL_WIDTH - 12) + '" height="' + CELL_HEIGHT + '" rx="4" fill="' + (isDark ? 'rgba(255,255,255,0.02)' : 'rgba(15,23,42,0.02)') + '" stroke="' + (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)') + '" stroke-width="1"/>' +
+          '<text x="14" y="' + (y + 18) + '" fill="' + (isDark ? '#e2e8f0' : '#1e293b') + '" font-size="12" font-weight="600">' + item.icon + ' ' + item.name + '</text>' +
+          '<text x="' + (LABEL_WIDTH - 20) + '" y="' + (y + 18) + '" fill="' + (isDark ? '#38bdf8' : '#0284c7') + '" font-size="11" font-weight="700" font-family="\'JetBrains Mono\', monospace" text-anchor="end">' + totalText + '</text>' +
         '</g>'
       );
 
@@ -1085,37 +1177,37 @@
         var fRecs = Number(slot.failed_records || 0) + Number(slot.quarantined_records || 0);
         var hasFailure = (fRuns > 0 || fRecs > 0);
 
-        var color = '#161b22';
-        var stroke = 'rgba(255,255,255,0.04)';
+        var color = isDark ? '#161b22' : '#e2e8f0';
+        var stroke = isDark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)';
         var strokeWidth = '1';
         var dash = '';
 
         if (isFuture) {
-          color = '#090d14';
-          stroke = 'rgba(255,255,255,0.05)';
+          color = isDark ? '#090d14' : '#f8fafc';
+          stroke = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.08)';
           dash = 'stroke-dasharray="2,1"';
         } else if (hasFailure) {
           color = '#ef4444';
           stroke = '#f87171';
           strokeWidth = '2';
         } else if (heatmapMode === 'failures') {
-          color = val > 0 ? '#064e3b' : '#161b22';
+          color = val > 0 ? '#059669' : (isDark ? '#161b22' : '#e2e8f0');
         } else if (val > 0) {
           if (item.key === 'total_runs') {
             color = '#10b981';
           } else if (val < 20) {
-            color = '#0e4429';
+            color = isDark ? '#0e4429' : '#86efac';
           } else if (val < 50) {
-            color = '#006d32';
+            color = isDark ? '#006d32' : '#4ade80';
           } else if (val < 65) {
-            color = '#26a641';
+            color = isDark ? '#26a641' : '#22c55e';
           } else {
-            color = '#39d353';
+            color = isDark ? '#39d353' : '#16a34a';
           }
         }
 
         if (isCurrent) {
-          stroke = '#38bdf8';
+          stroke = isDark ? '#38bdf8' : '#0284c7';
           strokeWidth = '2.5';
         }
 
@@ -1191,7 +1283,168 @@
     }
   }
 
+  function initTheme() {
+    var themeToggle = document.getElementById('theme-toggle');
+    var loginThemeToggle = document.getElementById('login-theme-toggle');
+    var grafanaFrame = document.getElementById('grafana-embed-frame');
+
+    function applyTheme(theme) {
+      document.documentElement.setAttribute('data-theme', theme);
+      try {
+        localStorage.setItem('theme', theme);
+      } catch (e) {}
+
+      var isDark = theme === 'dark';
+      var text = isDark ? '라이트 모드' : '다크 모드';
+
+      document.querySelectorAll('.theme-toggle-label').forEach(function (el) {
+        el.textContent = text;
+      });
+
+      if (grafanaFrame && grafanaFrame.src) {
+        var currentSrc = grafanaFrame.src;
+        if (isDark && currentSrc.indexOf('theme=light') !== -1) {
+          grafanaFrame.src = currentSrc.replace('theme=light', 'theme=dark');
+        } else if (!isDark && currentSrc.indexOf('theme=dark') !== -1) {
+          grafanaFrame.src = currentSrc.replace('theme=dark', 'theme=light');
+        }
+      }
+
+      if (heatmapResponse && typeof renderHeatmapGrid === 'function') {
+        renderHeatmapGrid(heatmapResponse);
+      }
+    }
+
+    function toggleTheme() {
+      var current = document.documentElement.getAttribute('data-theme') || 'light';
+      var next = current === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+    }
+
+    var saved = null;
+    try {
+      saved = localStorage.getItem('theme');
+    } catch (e) {}
+    // Default to 'light'
+    var initialTheme = saved ? saved : 'light';
+    applyTheme(initialTheme);
+
+    if (themeToggle) {
+      themeToggle.addEventListener('click', toggleTheme);
+    }
+    if (loginThemeToggle) {
+      loginThemeToggle.addEventListener('click', toggleTheme);
+    }
+  }
+
+  function loadUsers() {
+    var statTotal = document.getElementById('users-stat-total');
+    var statApproved = document.getElementById('users-stat-approved');
+    var statBlocked = document.getElementById('users-stat-blocked');
+    var statPending = document.getElementById('users-stat-pending');
+    var body = document.getElementById('users-body');
+    if (!body) return;
+
+    fetch('/admin/api/users', { credentials: 'same-origin' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('사용자 목록을 불러오지 못했습니다. (' + res.status + ')');
+        return res.json();
+      })
+      .then(function (data) {
+        var users = (data && data.users) || [];
+
+        var total = users.length;
+        var approved = 0;
+        var blocked = 0;
+        var pending = 0;
+
+        users.forEach(function (u) {
+          if (u.status === 'APPROVED') approved++;
+          else if (u.status === 'BLOCKED') blocked++;
+          else pending++;
+        });
+
+        if (statTotal) statTotal.textContent = total.toLocaleString('ko-KR') + '명';
+        if (statApproved) statApproved.textContent = approved.toLocaleString('ko-KR') + '명';
+        if (statBlocked) statBlocked.textContent = blocked.toLocaleString('ko-KR') + '명';
+        if (statPending) statPending.textContent = pending.toLocaleString('ko-KR') + '명';
+
+        if (users.length === 0) {
+          body.innerHTML = '<tr><td colspan="7" style="text-align: center; padding: 40px; color: var(--muted);">가입된 사용자가 없습니다.</td></tr>';
+          return;
+        }
+
+        var html = users.map(function (u) {
+          var statusBadge = '';
+          var actionButtons = '';
+
+          if (u.status === 'APPROVED') {
+            statusBadge = '<span class="status-badge status-succeeded"><span class="status-dot"></span>정상 승인</span>';
+            actionButtons = '<button type="button" class="button button-danger button-small btn-user-status" data-id="' + u.id + '" data-name="' + escapeHtml(u.name) + '" data-status="BLOCKED" style="padding: 4px 10px; font-size: 11.5px;">차단하기</button>';
+          } else if (u.status === 'BLOCKED') {
+            statusBadge = '<span class="status-badge status-failed"><span class="status-dot"></span>이용 차단</span>';
+            actionButtons = '<button type="button" class="button button-primary button-small btn-user-status" data-id="' + u.id + '" data-name="' + escapeHtml(u.name) + '" data-status="APPROVED" style="padding: 4px 10px; font-size: 11.5px;">승인하기</button>';
+          } else {
+            statusBadge = '<span class="status-badge status-pending"><span class="status-dot"></span>승인 대기</span>';
+            actionButtons = '<button type="button" class="button button-primary button-small btn-user-status" data-id="' + u.id + '" data-name="' + escapeHtml(u.name) + '" data-status="APPROVED" style="padding: 4px 10px; font-size: 11.5px; margin-right: 4px;">승인</button>' +
+                            '<button type="button" class="button button-danger button-small btn-user-status" data-id="' + u.id + '" data-name="' + escapeHtml(u.name) + '" data-status="BLOCKED" style="padding: 4px 10px; font-size: 11.5px;">차단</button>';
+          }
+
+          var emailDisplay = u.email ? escapeHtml(u.email) : '<span style="color: var(--muted); font-size: 11px;">Google 계정 연동</span>';
+          var createdAt = u.created_at ? formatKst(u.created_at) : '-';
+          var lastLogin = u.last_login_at ? formatKst(u.last_login_at) : '-';
+
+          return '<tr>' +
+            '<td class="mono" style="color: var(--muted); font-size: 12px;">#' + u.id + '</td>' +
+            '<td><span class="cell-primary">' + escapeHtml(u.name) + '</span><span class="cell-secondary">' + escapeHtml(u.department) + '</span></td>' +
+            '<td style="font-size: 12.5px; color: var(--secondary);">' + emailDisplay + '</td>' +
+            '<td class="mono" style="font-size: 12px; color: var(--muted);">' + createdAt + '</td>' +
+            '<td class="mono" style="font-size: 12px; color: var(--muted);">' + lastLogin + '</td>' +
+            '<td>' + statusBadge + '</td>' +
+            '<td style="text-align: right;">' + actionButtons + '</td>' +
+          '</tr>';
+        }).join('');
+
+        body.innerHTML = html;
+
+        // Bind status action buttons
+        body.querySelectorAll('.btn-user-status').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var userId = btn.getAttribute('data-id');
+            var userName = btn.getAttribute('data-name');
+            var targetStatus = btn.getAttribute('data-status');
+            var statusLabel = targetStatus === 'APPROVED' ? '정상 승인' : (targetStatus === 'BLOCKED' ? '이용 차단' : '대기');
+
+            btn.disabled = true;
+            fetch('/admin/api/users/' + userId + '/status', {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: targetStatus }),
+              credentials: 'same-origin'
+            })
+              .then(function (r) {
+                if (!r.ok) throw new Error('상태 변경에 실패했습니다.');
+                return r.json();
+              })
+              .then(function () {
+                showToast(userName + ' 님의 상태가 [' + statusLabel + '](으)로 변경되었습니다.');
+                loadUsers();
+              })
+              .catch(function (err) {
+                showToast('오류: ' + err.message);
+                btn.disabled = false;
+              });
+          });
+        });
+      })
+      .catch(function (err) {
+        body.innerHTML = '<tr><td colspan="7" style="text-align: center; padding: 30px; color: var(--danger);">' + escapeHtml(err.message) + '</td></tr>';
+      });
+  }
+
   function escapeHtml(str) {
     return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
+
+  initTheme();
 })();

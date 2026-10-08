@@ -23,11 +23,12 @@
 | **`https://looker-demo.devfor.link/`** | 🔑 **기본 루트 (Admin 로그인)** | 루트 접속 시 `/admin`으로 자동 리다이렉트 (302 Found) |
 | **`https://looker-demo.devfor.link/admin`** | ⚙️ **데이터 운영 콘솔** | 관리자 비밀번호 (`demo-password`) 입력 |
 | **`https://looker-demo.devfor.link/looker`** | 📊 **Looker Studio 웹 대시보드** | **인증 불필요** (전사 KPI 및 차트 실시간 조회) |
+| **`https://looker-demo.devfor.link/admin#lookerstudio`** | 🌐 **Looker Studio 클라우드 임베드** | 관리자 로그인 후 Google 공식 리포트 직접 조회 |
 | **`https://looker-demo.devfor.link/grafana`** | 📈 **Grafana 관제 포털** | **로그인 불필요** (Anonymous Viewer 모드 기본 활성화) |
 
 > 💻 **로컬 환경 주소**:
 > - 웹 대시보드: `http://localhost:13000/looker` (또는 `http://localhost:13000/admin/looker`)
-> - 운영 콘솔: `http://localhost:13000/admin`
+> - 운영 콘솔 및 Looker Studio 임베드: `http://localhost:13000/admin#lookerstudio`
 > - Grafana: `http://localhost:13001/grafana/`
 > - 독립 실행 파일: `looker-dashboard.html` (오프라인/로컬 브라우저 직접 열기)
 
@@ -298,6 +299,52 @@ FROM v_discounts_daily;
    - 월간 리포트: `매월 1일 (Monthly on day 1)`
 4. **포함할 페이지**: 발송할 대시보드 페이지 선택
 5. **[저장]** 클릭 시 지정된 시간에 자동으로 대시보드가 고품질 PDF로 렌더링되어 이메일로 자동 전달됩니다.
+
+---
+
+## 7. Google Looker Studio 대시보드 Admin 콘솔 임베딩 (`/admin#lookerstudio`)
+
+### 7.1 개요 및 구조
+운영 콘솔(`/admin`) 내 **🌐 Looker Studio** 탭을 통해 공식 Google Looker Studio 클라우드 보고서(`26f909fc-3e8c-4adb-93f7-e347e98a0e39`)를 iframe으로 직접 임베드하여 조회할 수 있습니다.
+
+* **접속 경로**: `https://looker-demo.devfor.link/admin#lookerstudio` (로컬: `http://localhost:13000/admin#lookerstudio`)
+* **듀얼 뷰어 지원**:
+  1. **🌐 Google Looker Studio (공식 클라우드)**: 구글 클라우드에서 호스팅되는 실시간 Looker Studio 대시보드
+  2. **📊 내장 Web 대시보드 (자체 BI)**: 별도 구글 로그인이나 권한 설정 없이 즉시 100% 가동되는 내장 대시보드(`/looker`)
+
+### 7.2 Google 보고서 측 필수 권한 설정 절차
+Looker Studio 보고서를 외부 웹 콘솔 iframe에서 로그인 요구 없이 바로 렌더링하려면 아래 2단계 설정이 반드시 활성화되어야 합니다:
+
+1. **공유 권한 (Share Permissions)**:
+   * 보고서 우측 상단 **[공유]** 버튼 클릭
+   * 링크 설정에서 **"링크가 있는 모든 사용자가 볼 수 있음 (뷰어)"** 또는 사내 구글 워크스페이스 공개로 변경
+2. **보고서 삽입 (Embed Report)**:
+   * 상단 메뉴 **[파일] → [보고서 삽입]** 클릭
+   * **"삽입 사용 설정"** 체크박스 활성화
+   * 임베드 URL: `https://lookerstudio.google.com/embed/reporting/26f909fc-3e8c-4adb-93f7-e347e98a0e39`
+
+### 7.3 보안 정책 (Content Security Policy)
+서버([`src/admin/routes.ts`](file:///home/choi/project/workspace/looker-demo/src/admin/routes.ts))의 CSP 헤더에 구글 Looker Studio 도메인이 등록되어 안전하게 브라우저에 임베드됩니다:
+```http
+Content-Security-Policy: default-src 'self' ...; frame-src 'self' https://lookerstudio.google.com https://datastudio.google.com;
+```
+
+---
+
+## 8. UI 안정성 및 정적 에셋/캐시 최적화 명세
+
+### 8.1 브랜드 파비콘 (Favicon)
+* **디자인**: NOVA RETAIL BI 플랫폼 정체성에 맞춘 다크 네이비 카드 + 스카이블루/코발트 3단계 성장 차트 바 아이콘
+* **제공 규격**:
+  * SVG 파비콘: `/favicon.svg` (현대 브라우저 및 고해상도 Retina 디스플레이)
+  * ICO 파비콘: `/favicon.ico` (표준 16×16 / 32-bit RGBA 바이너리)
+* **적용 화면**: 운영 콘솔(`/admin`), Looker 대시보드(`/looker`), 개인정보처리방침(`/privacy`), 가입 화면(`/signup`), 독립 실행 파일(`looker-dashboard.html`)
+
+### 8.2 무결점 캐시 제어 및 CDN 방어
+* **엄격한 비캐싱 헤더**: CSS 및 JS 라우트에 `Cache-Control: no-cache, no-store, must-revalidate`, `Pragma: no-cache`, `Expires: 0`을 적용하여 Cloudflare 프록시나 엣지에서 배포 시점의 일시적 오류(404 등)가 캐싱되는 문제를 원천 차단
+* **캐시 버스팅 (Cache Busting)**: `styles.css`와 `app.js` 호출 시 고유 버전 쿼리 파라미터를 부여하여 업데이트 즉시 최신 파일 로드
+* **Critical CSS 인라인 폴백**: 외부 CDN 지연이나 스타일시트 로드 실패 상황에서도 로그인 화면(`login-layout`, `login-panel`) 레이아웃이 절대 깨지지 않도록 핵심 CSS를 HTML `<head>`에 인라인으로 탑재
+
 
 
 
