@@ -56,7 +56,9 @@ services:
       - traefik.http.services.looker-demo-app.loadbalancer.server.port=3000
 
   grafana:
-    image: grafana/grafana:13.2.0
+    build:
+      context: .
+      dockerfile: docker/grafana/Dockerfile
     restart: "no"
     depends_on:
       app:
@@ -83,12 +85,6 @@ services:
       timeout: 5s
       retries: 30
       start_period: 10s
-    volumes:
-      - grafana_data:/var/lib/grafana
-      - ./grafana/grafana.ini:/etc/grafana/grafana.ini:ro
-      - ./grafana/provisioning/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
-      - ./grafana/provisioning/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
-      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     networks:
       - default
       - traefik
@@ -110,9 +106,6 @@ services:
       - traefik.http.routers.looker-demo-grafana.middlewares=crowdsec-bouncer@file,global-ratelimit@file,sablier-looker-demo@file,looker-demo-grafana-auth
       - traefik.http.routers.looker-demo-grafana.service=looker-demo-grafana
       - traefik.http.services.looker-demo-grafana.loadbalancer.server.port=3000
-
-volumes:
-  grafana_data:
 
 networks:
   traefik:
