@@ -37,9 +37,11 @@ services:
       retries: 30
       start_period: 10s
     networks:
-      - default
-      - traefik
-      - postgres
+      default:
+      postgres:
+      traefik:
+        aliases:
+          - looker-demo-app
     labels:
       - sablier.enable=true
       - sablier.group=looker-demo
@@ -95,7 +97,7 @@ services:
       - traefik.enable=true
       - traefik.docker.allownonrunning=true
       - traefik.docker.network=traefik_default
-      - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.address=http://app:3000/auth/grafana-forward
+      - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.address=http://looker-demo-app:3000/auth/grafana-forward
       - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.trustForwardHeader=true
       - traefik.http.middlewares.looker-demo-grafana-auth.forwardauth.authResponseHeaders=X-WEBAUTH-USER,X-WEBAUTH-NAME
       - traefik.http.routers.looker-demo-grafana.rule=Host(`looker-demo.devfor.link`) && PathPrefix(`/grafana`)
