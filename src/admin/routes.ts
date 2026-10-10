@@ -635,6 +635,11 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
     return reply.header('Set-Cookie', session.cookie).send({ actor: session.actor });
   });
 
+  app.post('/admin/demo-login', async (_request, reply) => {
+    const session = auth.createSession('demo');
+    return reply.header('Set-Cookie', session.cookie).send({ actor: session.actor });
+  });
+
   app.post('/admin/logout', async (request, reply) => {
     auth.revoke(request.headers.cookie);
     return reply.header('Set-Cookie', auth.clearCookie()).code(204).send();

@@ -64,6 +64,7 @@
 
   function bindEvents() {
     loginForm.addEventListener('submit', handleLogin);
+    document.getElementById('demo-login-button').addEventListener('click', handleDemoLogin);
     reprocessingForm.addEventListener('submit', prepareReprocessing);
     excelExportForm.addEventListener('submit', downloadExcel);
     document.getElementById('logout-button').addEventListener('click', logout);
@@ -302,6 +303,21 @@
       await loadJobs(true);
     } catch (error) {
       showError(loginError, error.message || '관리자 비밀번호를 확인해 주세요.');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function handleDemoLogin() {
+    hideError(loginError);
+    var button = document.getElementById('demo-login-button');
+    button.disabled = true;
+    try {
+      await api('/admin/demo-login', { method: 'POST' });
+      showConsole();
+      await loadJobs(true);
+    } catch (error) {
+      showError(loginError, error.message || '데모 로그인에 실패했습니다.');
     } finally {
       button.disabled = false;
     }
