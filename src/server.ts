@@ -253,7 +253,11 @@ async function start(): Promise<void> {
       port: config.port,
       prepare: () => seedCatalogue(pool),
       recover: () => reprocessing.start(),
-      bootstrap: () => bootstrapInitialIngestion({ generate, ingestion, now: sourceNow }),
+      bootstrap: async () => {
+        const days = await requiredBackfillDays(pool, sourceNow);
+        app.log.info({ event: 'bootstrap_backfill_window', days });
+        await bootstrapInitialIngestion({ generate, ingestion, now: sourceNow, days });
+      },
       verify: () => assertInitialDataCoverage(pool),
       startSchedulers: () => startSchedulers({
         generate,
@@ -287,6 +291,26 @@ async function seedCatalogue(pool: ReturnType<typeof createPool>): Promise<void>
          active = true, updated_at = now()`,
       [product.id, product.name, category?.name ?? product.categoryId],
     );
+  }
+}
+
+// 재기동(Sablier wake) 시 커버리지 갭 구간만 백필하기 위한 필요 일수 산출.
+// PG는 유지되므로 마지막 수집 시점부터 현재까지(+1일 버퍼)만 ingest하면 된다.
+async function requiredBackfillDays(
+  pool: ReturnType<typeof createPool>,
+  now: () => Date,
+): Promise<number> {
+  try {
+    const result = await pool.query<{ last: string | null }>(
+      `select max(occurred_at) as last from sales`,
+    );
+    const last = result.rows[0]?.last ? new Date(result.rows[0].last) : null;
+    if (!last) return 90;
+    const gapMs = now().getTime() - last.getTime();
+    if (gapMs <= 0) return 1;
+    return Math.min(90, Math.max(1, Math.ceil(gapMs / 86_400_000) + 1));
+  } catch {
+    return 90;
   }
 }
 
