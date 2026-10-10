@@ -63,6 +63,13 @@ services:
       context: .
       dockerfile: docker/grafana/Dockerfile
     restart: "no"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+        reservations:
+          memory: 256M
     depends_on:
       app:
         condition: service_healthy

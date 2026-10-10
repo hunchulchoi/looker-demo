@@ -37,6 +37,13 @@ services:
   grafana:
     image: grafana/grafana:13.2.0
     restart: "no"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+        reservations:
+          memory: 256M
     depends_on:
       app:
         condition: service_healthy
