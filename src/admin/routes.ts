@@ -318,7 +318,8 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
               INTERVAL '10 min' * FLOOR(EXTRACT(minute FROM occurred_at AT TIME ZONE 'Asia/Seoul') / 10) AS time_slot,
               COUNT(*)::int AS count
             FROM sales
-            WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+            WHERE occurred_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND occurred_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'
             GROUP BY 1
           ),
           prod_agg AS (
@@ -327,7 +328,8 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
               INTERVAL '10 min' * FLOOR(EXTRACT(minute FROM occurred_at AT TIME ZONE 'Asia/Seoul') / 10) AS time_slot,
               COUNT(*)::int AS count
             FROM production
-            WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+            WHERE occurred_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND occurred_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'
             GROUP BY 1
           ),
           disc_agg AS (
@@ -336,7 +338,8 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
               INTERVAL '10 min' * FLOOR(EXTRACT(minute FROM occurred_at AT TIME ZONE 'Asia/Seoul') / 10) AS time_slot,
               COUNT(*)::int AS count
             FROM discounts
-            WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+            WHERE occurred_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND occurred_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'
             GROUP BY 1
           ),
           runs_agg AS (
@@ -348,7 +351,8 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
               COALESCE(SUM(failed_count), 0)::int AS failed_records,
               COALESCE(SUM(quarantined_count), 0)::int AS quarantined_records
             FROM ingestion_runs
-            WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date
+            WHERE started_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND started_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'
             GROUP BY 1
           )
           SELECT 
@@ -370,13 +374,20 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
 
         options.pool.query(`
           SELECT
-            COALESCE((SELECT COUNT(*) FROM sales WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS total_sales,
-            COALESCE((SELECT COUNT(*) FROM production WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS total_production,
-            COALESCE((SELECT COUNT(*) FROM discounts WHERE (occurred_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS total_discounts,
-            COALESCE((SELECT COUNT(*) FROM ingestion_runs WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS total_runs,
-            COALESCE((SELECT COUNT(*) FROM ingestion_runs WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date AND status = 'FAILED'), 0)::int AS failed_runs,
-            COALESCE((SELECT SUM(failed_count) FROM ingestion_runs WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS failed_records,
-            COALESCE((SELECT SUM(quarantined_count) FROM ingestion_runs WHERE (started_at AT TIME ZONE 'Asia/Seoul')::date = $1::date), 0)::int AS quarantined_records;
+            COALESCE((SELECT COUNT(*) FROM sales WHERE occurred_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND occurred_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'), 0)::int AS total_sales,
+            COALESCE((SELECT COUNT(*) FROM production WHERE occurred_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND occurred_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'), 0)::int AS total_production,
+            COALESCE((SELECT COUNT(*) FROM discounts WHERE occurred_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND occurred_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'), 0)::int AS total_discounts,
+            COALESCE((SELECT COUNT(*) FROM ingestion_runs WHERE started_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND started_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'), 0)::int AS total_runs,
+            COALESCE((SELECT COUNT(*) FROM ingestion_runs WHERE started_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND started_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day' AND status = 'FAILED'), 0)::int AS failed_runs,
+            COALESCE((SELECT SUM(failed_count) FROM ingestion_runs WHERE started_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND started_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'), 0)::int AS failed_records,
+            COALESCE((SELECT SUM(quarantined_count) FROM ingestion_runs WHERE started_at >= ($1 || ' 00:00:00+09')::timestamptz
+              AND started_at < ($1 || ' 00:00:00+09')::timestamptz + interval '1 day'), 0)::int AS quarantined_records;
         `, [targetDate]),
       ]);
 

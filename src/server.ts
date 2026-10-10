@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 
 import { MockHttpSourceAdapter } from './adapters/mock-http-source.js';
 import { registerAdminRoutes, type AdminRouteOptions } from './admin/routes.js';
+import { startAnalyticsRefresh } from './analytics/refresh.js';
 import { ExcelExportService } from './admin/excel-export.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db/pool.js';
@@ -215,6 +216,7 @@ async function start(): Promise<void> {
     onRecoveryJobAvailable: () => reprocessing.enqueue(),
   });
   let stopSchedulers: (() => Promise<void>) | undefined;
+  let stopAnalytics: (() => Promise<void>) | undefined;
   let removeSignalHandlers = (): void => undefined;
   const app = buildServer({
     seed: config.mockSeed,
@@ -227,6 +229,7 @@ async function start(): Promise<void> {
     onClose: async () => {
       ready = false;
       await stopSchedulers?.();
+      await stopAnalytics?.();
       await pool.end();
       removeSignalHandlers();
     },
@@ -268,6 +271,10 @@ async function start(): Promise<void> {
         generationIntervalMs: config.generationIntervalMs,
       }),
       markReady: () => { ready = true; },
+    });
+    stopAnalytics = startAnalyticsRefresh(pool, {
+      intervalMs: config.analyticsRefreshIntervalMs,
+      logger: app.log,
     });
   } catch (error) {
     removeSignalHandlers();

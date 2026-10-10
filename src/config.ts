@@ -12,6 +12,7 @@ export interface AppConfig {
   generationIntervalMs: number;
   overlapMinutes: number;
   mockClockOffsetMs: number;
+  analyticsRefreshIntervalMs: number;
   adminPasswordHash: string;
   googleClientId?: string;
   googleClientSecret?: string;
@@ -31,6 +32,7 @@ const configSchema = z.object({
   GENERATION_INTERVAL_MS: z.coerce.number().int().positive().default(10_000),
   OVERLAP_MINUTES: z.coerce.number().int().nonnegative().default(10),
   MOCK_CLOCK_OFFSET_MS: z.coerce.number().int().nonnegative().default(0),
+  ANALYTICS_REFRESH_INTERVAL_MS: z.coerce.number().int().positive().default(60_000),
   ADMIN_PASSWORD_HASH: z.string().min(1),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -70,6 +72,7 @@ export function loadConfig(
     generationIntervalMs: parsed.GENERATION_INTERVAL_MS,
     overlapMinutes: parsed.OVERLAP_MINUTES,
     mockClockOffsetMs: parsed.MOCK_CLOCK_OFFSET_MS,
+    analyticsRefreshIntervalMs: parsed.ANALYTICS_REFRESH_INTERVAL_MS,
     adminPasswordHash: parsed.ADMIN_PASSWORD_HASH,
     googleClientId: parsed.GOOGLE_CLIENT_ID,
     googleClientSecret: parsed.GOOGLE_CLIENT_SECRET,

@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { Pool } from 'pg';
 
+import { ANALYTICS_MATERIALIZED_VIEWS } from '../../src/analytics/refresh.js';
+
 const databaseUrl = process.env.TEST_DATABASE_URL;
 const itWithDatabase = databaseUrl ? it : it.skip;
+
+async function refreshAnalyticsViews(pool: Pool): Promise<void> {
+  for (const view of ANALYTICS_MATERIALIZED_VIEWS) {
+    await pool.query(`refresh materialized view ${view}`);
+  }
+}
 
 describe('analytics views', () => {
   itWithDatabase('calculates exact business KPIs in Asia/Seoul and excludes fully cancelled sales', async () => {
@@ -63,6 +71,7 @@ describe('analytics views', () => {
           ('mock', 'discount-deleted', 'sale-deleted', 'store-seoul', null,
            '2026-09-01T04:00:00Z', 'applied', 'percentage', 9999, '2026-09-01T04:00:00Z');
       `);
+      await refreshAnalyticsViews(pool);
 
       const sales = await pool.query<{
         business_date: string;
@@ -169,6 +178,7 @@ describe('analytics views', () => {
           ('mock', 'discount-b', 'sale-original', 'store-seoul', null,
            '2026-09-01T01:00:00Z', 'applied', 'promotion', 2000, '2026-09-01T01:00:00Z');
       `);
+      await refreshAnalyticsViews(pool);
 
       const result = await pool.query<{
         gross_sales: string;
@@ -239,6 +249,7 @@ describe('analytics views', () => {
           run_type, data_type, source_system, started_at, completed_at, status, received_count
         ) values ('INCREMENTAL', 'sales', 'mock', '2026-09-01T00:59:00Z', '2026-09-01T01:00:00Z', 'SUCCEEDED', 0);
       `);
+      await refreshAnalyticsViews(pool);
 
       const result = await pool.query<{
         source_watermark_at: Date;
