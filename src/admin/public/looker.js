@@ -38,9 +38,12 @@
   const formatKRW = (n) => '₩' + Math.round(Number(n) || 0).toLocaleString('ko-KR');
   const formatNum = (n) => Math.round(Number(n) || 0).toLocaleString('ko-KR');
   const formatPercent = (n, dec = 1) => (Number(n) || 0).toFixed(dec) + '%';
+  const kstDateStr = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(d);
   const formatDateOnly = (d) => {
     const dt = new Date(d);
-    return isNaN(dt.getTime()) ? String(d).substring(0, 10) : dt.toISOString().split('T')[0];
+    if (isNaN(dt.getTime())) return String(d).substring(0, 10);
+    // date 컬럼은 KST 자정 timestamptz — UTC 기준 YYYY-MM-DD로 자르면 하루 당겨 보이므로 KST로 변환
+    return kstDateStr(dt);
   };
 
   // --- Initialization ---
@@ -56,8 +59,8 @@
     const past = new Date();
     past.setDate(today.getDate() - state.days);
 
-    state.to = today.toISOString().split('T')[0];
-    state.from = past.toISOString().split('T')[0];
+    state.to = kstDateStr(today);
+    state.from = kstDateStr(past);
 
     document.getElementById('filterFrom').value = state.from;
     document.getElementById('filterTo').value = state.to;
@@ -91,8 +94,8 @@
         const past = new Date();
         past.setDate(today.getDate() - days);
 
-        state.to = today.toISOString().split('T')[0];
-        state.from = past.toISOString().split('T')[0];
+        state.to = kstDateStr(today);
+        state.from = kstDateStr(past);
 
         document.getElementById('filterFrom').value = state.from;
         document.getElementById('filterTo').value = state.to;
@@ -219,7 +222,7 @@
     for (let i = 0; i <= daysCount; i++) {
       const curDate = new Date(fromDate);
       curDate.setDate(fromDate.getDate() + i);
-      const dateStr = curDate.toISOString().split('T')[0];
+      const dateStr = kstDateStr(curDate);
 
       STORES.forEach((store) => {
         CATEGORIES.forEach((cat) => {
@@ -383,7 +386,12 @@
     });
 
     const achieveRate = totPlan ? (totProd / totPlan) * 100 : 0;
-    const avgDiscRate = totGross ? (totDisc / totGross) * 100 : 0;
+    // 평균 할인율은 할인 탭과 동일 기준(할인액 ÷ 할인 적용 정가)으로 통일한다.
+    // v_overview_daily의 gross_sales는 비할인 거래까지 포함해 분모가 커지므로 discounts 데이터를 사용한다.
+    const discRows = filterRows(state.data.discounts || []);
+    const discAppliedGross = discRows.reduce((sum, r) => sum + (Number(r.gross_sales) || 0), 0);
+    const discAppliedAmt = discRows.reduce((sum, r) => sum + (Number(r.discount_amount) || 0), 0);
+    const avgDiscRate = discAppliedGross ? (discAppliedAmt / discAppliedGross) * 100 : 0;
 
     // KPI Scorecards
     document.getElementById('overviewNetSales').innerText = formatKRW(totNet);
@@ -847,28 +855,47 @@
   // TAB 5: Operations
   // =========================================================================
   function renderOperationsTab() {
-    const ops = state.data.operations || {};
-    document.getElementById('opsHealthStatus').innerText = ops.health_status || '정상 가동';
-    document.getElementById('opsLatency').innerText = `${ops.data_freshness_seconds || 0}초`;
-    document.getElementById('opsFailures').innerText = `${ops.consecutive_failure_count || 0}회`;
-    document.getElementById('opsLastSuccessTime').innerText = ops.last_success_at ? new Date(ops.last_success_at).toLocaleTimeString('ko-KR') : '방금 전';
+    const opsRows = Array.isArray(state.data.operations)
+      ? state.data.operations
+      : (state.data.operations ? [state.data.operations] : []);
+    const byType = {};
+    opsRows.forEach((o) => { byType[o.data_type] = o; });
 
-    // Pipeline status summary table
+    const num = (v) => Number(v) || 0;
+    const worst = opsRows.find((o) => o.health_status === '오류 중단')
+      || opsRows.find((o) => o.health_status === '수집 지연')
+      || opsRows[0]
+      || {};
+    const maxFreshness = Math.max(0, ...opsRows.map((o) => num(o.data_freshness_seconds)));
+    const maxFailures = Math.max(0, ...opsRows.map((o) => num(o.consecutive_failure_count)));
+    const lastSuccess = opsRows.map((o) => o.last_successful_run_at || o.last_success_at)
+      .filter(Boolean).sort().pop();
+
+    document.getElementById('opsHealthStatus').innerText = worst.health_status || '정상 가동';
+    document.getElementById('opsLatency').innerText = `${maxFreshness}초`;
+    document.getElementById('opsFailures').innerText = `${maxFailures}회`;
+    document.getElementById('opsLastSuccessTime').innerText = lastSuccess
+      ? new Date(lastSuccess).toLocaleTimeString('ko-KR')
+      : '방금 전';
+
+    // Pipeline status summary table (실측 뷰 데이터 사용)
+    const statusBadge = (s) => s === '정상 가동' ? 'badge-green' : s === '수집 지연' ? 'badge-amber' : 'badge-red';
+    const relTime = (ts) => ts ? new Date(ts).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '-';
     const pipeBody = document.getElementById('opsPipelineTableBody');
     const pipelines = [
-      { name: 'POS 매출 데이터 (Sales)', last: '방금 전', wm: '방금 전', lat: `${ops.data_freshness_seconds || 0}초`, fail: 0, status: '정상 가동' },
-      { name: 'SCM 생산 데이터 (Production)', last: '방금 전', wm: '방금 전', lat: `${ops.data_freshness_seconds || 0}초`, fail: 0, status: '정상 가동' },
-      { name: '할인·프로모션 데이터 (Discounts)', last: '방금 전', wm: '방금 전', lat: `${ops.data_freshness_seconds || 0}초`, fail: 0, status: '정상 가동' }
-    ];
+      { key: 'sales', name: 'POS 매출 데이터 (Sales)' },
+      { key: 'production', name: 'SCM 생산 데이터 (Production)' },
+      { key: 'discounts', name: '할인·프로모션 데이터 (Discounts)' }
+    ].map((p) => ({ ...p, ...(byType[p.key] || {}) }));
 
     pipeBody.innerHTML = pipelines.map((p) => `
       <tr>
         <td><strong>${p.name}</strong></td>
-        <td>${p.last}</td>
-        <td>${p.wm}</td>
-        <td class="text-right">${p.lat}</td>
-        <td class="text-right">${p.fail}</td>
-        <td class="text-center"><span class="status-badge badge-green">${p.status}</span></td>
+        <td>${relTime(p.last_data_at)}</td>
+        <td>${relTime(p.last_successful_run_at || p.last_success_at)}</td>
+        <td class="text-right">${num(p.data_freshness_seconds)}초</td>
+        <td class="text-right">${num(p.consecutive_failure_count)}</td>
+        <td class="text-center"><span class="status-badge ${statusBadge(p.health_status)}">${p.health_status || '정상 가동'}</span></td>
       </tr>
     `).join('');
 
@@ -878,9 +905,9 @@
     jobsBody.innerHTML = jobs.map((j) => `
       <tr>
         <td>#${j.id}</td>
-        <td><span class="status-badge badge-blue">${j.type}</span></td>
-        <td>${j.requested_from} ~ ${j.requested_to}</td>
-        <td>${j.created_at}</td>
+        <td><span class="status-badge badge-blue">${j.data_type || j.type || '-'}</span></td>
+        <td>${formatDateOnly(j.requested_from)} ~ ${formatDateOnly(j.requested_to)}</td>
+        <td>${j.created_at ? new Date(j.created_at).toLocaleString('ko-KR') : '-'}</td>
         <td class="text-center"><span class="status-badge badge-green">${j.status}</span></td>
         <td class="text-right">${formatNum(j.inserted_count)}</td>
         <td class="text-right">${formatNum(j.updated_count)}</td>
@@ -922,6 +949,7 @@
 
   function displayReportData(data) {
     if (!data || !data.kpis) return;
+    state.reportData = data;
     const titleEl = document.getElementById('reportTitle');
     const rangeEl = document.getElementById('reportDateRange');
 
@@ -996,13 +1024,17 @@
 
   function generateClientReportSummary(type) {
     const today = new Date();
+    const end = new Date(today.getTime() - 86400000);
     const days = type === 'daily' ? 1 : type === 'weekly' ? 7 : 30;
-    const past = new Date(today.getTime() - days * 86400000);
-    const toStr = today.toISOString().split('T')[0];
-    const fromStr = past.toISOString().split('T')[0];
+    const past = new Date(end.getTime() - (days - 1) * 86400000);
+    const toStr = kstDateStr(end);
+    const fromStr = kstDateStr(past);
     const label = type === 'daily' ? '일간 경영 브리핑' : type === 'weekly' ? '주간 성과 종합' : '월간 결산 분석';
 
-    const ovRows = (state.data?.overview || []).filter((r) => r.date >= fromStr && r.date <= toStr);
+    const ovRows = (state.data?.overview || []).filter((r) => {
+      const d = formatDateOnly(r.date);
+      return d >= fromStr && d <= toStr;
+    });
     let net = 0, gross = 0, disc = 0, tx = 0, plan = 0, prod = 0, waste = 0;
     const storeMap = {};
 
@@ -1067,6 +1099,11 @@
     let rows = [];
     let filename = `looker-${state.activeTab}-${state.from}_${state.to}.csv`;
 
+    if (!state.data) {
+      alert('내보낼 데이터가 없습니다.');
+      return;
+    }
+
     if (state.activeTab === 'overview') {
       rows = filterRows(state.data.overview);
     } else if (state.activeTab === 'sales') {
@@ -1075,6 +1112,10 @@
       rows = filterRows(state.data.production);
     } else if (state.activeTab === 'discounts') {
       rows = filterRows(state.data.discounts);
+    } else if (state.activeTab === 'operations') {
+      rows = state.data.jobs || [];
+    } else if (state.activeTab === 'reports') {
+      rows = state.reportData?.store_rankings || [];
     }
 
     if (!rows.length) {

@@ -111,7 +111,7 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
   const lookerCss = readFileSync(join(publicDirectory, 'looker.css'), 'utf8');
 
   const sendLookerHtml = async (_request: FastifyRequest, reply: FastifyReply) => reply
-    .header('Content-Security-Policy', "default-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+    .header('Content-Security-Policy', "default-src 'self' https://cdn.jsdelivr.net https://fonts.googleapis.com https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'")
     .header('X-Content-Type-Options', 'nosniff')
     .header('Referrer-Policy', 'no-referrer')
     .type('text/html; charset=utf-8')
@@ -201,7 +201,7 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
              ORDER BY date ASC`,
             [fromUtc, toUtc]
           ),
-          options.pool.query(`SELECT * FROM v_ingestion_health_snapshot LIMIT 1`),
+          options.pool.query(`SELECT * FROM v_ingestion_health_snapshot ORDER BY source_system, data_type`),
           options.pool.query(`SELECT * FROM v_reprocessing_jobs_status ORDER BY created_at DESC LIMIT 10`)
         ]);
 
@@ -210,7 +210,7 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
           sales: salesRes.rows,
           production: prodRes.rows,
           discounts: discRes.rows,
-          operations: healthRes.rows[0] || { health_status: '정상 가동', data_freshness_seconds: 0, consecutive_failure_count: 0 },
+          operations: healthRes.rows,
           jobs: jobsRes.rows
         };
       } catch (err) {
@@ -440,21 +440,23 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
   function getReportDateRange(type: 'daily' | 'weekly' | 'monthly') {
     const now = options.clock?.() ?? new Date();
     const kst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
-    const toStr = kst.toISOString().slice(0, 10);
+    // 결산 리포트는 완결된 영업일 기준: to는 항상 전일(D-1)로 고정한다.
+    const endDate = new Date(kst.getTime() - 1 * 86400000);
+    const toStr = endDate.toISOString().slice(0, 10);
     let fromDate: Date;
     let label = '';
     let subtitle = '';
 
     if (type === 'daily') {
-      fromDate = new Date(kst.getTime() - 1 * 86400000);
+      fromDate = new Date(endDate);
       label = '일간 경영 브리핑 (Daily Briefing)';
       subtitle = '전일 실적 및 생산·할인 주요 지표 요약';
     } else if (type === 'weekly') {
-      fromDate = new Date(kst.getTime() - 7 * 86400000);
+      fromDate = new Date(endDate.getTime() - 6 * 86400000);
       label = '주간 성과 종합 리포트 (Weekly Report)';
       subtitle = '최근 7일 지점별 성과 순위 및 수율 분석';
     } else {
-      fromDate = new Date(kst.getTime() - 30 * 86400000);
+      fromDate = new Date(endDate.getTime() - 29 * 86400000);
       label = '월간 결산 분석 리포트 (Monthly Settlement)';
       subtitle = '최근 30일 누적 KPI 및 카테고리별 마진/손실 결산';
     }
