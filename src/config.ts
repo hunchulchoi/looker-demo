@@ -16,6 +16,7 @@ export interface AppConfig {
   googleClientId?: string;
   googleClientSecret?: string;
   appBaseUrl?: string;
+  lookerApiKey?: string;
 }
 
 const configSchema = z.object({
@@ -34,6 +35,7 @@ const configSchema = z.object({
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
   APP_BASE_URL: z.string().optional(),
+  LOOKER_API_KEY: z.string().optional(),
 }).superRefine((value, context) => {
   if (value.DATABASE_URL) return;
   const missing = [
@@ -72,5 +74,6 @@ export function loadConfig(
     googleClientId: parsed.GOOGLE_CLIENT_ID,
     googleClientSecret: parsed.GOOGLE_CLIENT_SECRET,
     appBaseUrl: parsed.APP_BASE_URL,
+    lookerApiKey: parsed.LOOKER_API_KEY,
   };
 }

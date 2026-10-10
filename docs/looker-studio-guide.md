@@ -40,16 +40,38 @@
 저장소에 포함된 `scripts/setup-looker-user.sh`를 통해 최소 권한 원칙(Least Privilege)이 적용된 전용 계정이 생성되어 있습니다:
 * **권한 범위**: `v_overview_daily`, `v_sales_daily`, `v_production_daily`, `v_discounts_daily`, `v_ingestion_health_snapshot` 등 분석 뷰에만 `SELECT` 허용, 원본 원천 테이블 및 DDL 직접 접근 차단
 
-### 3.2 Looker Studio 커넥터 설정 정보
+### 3.2 Looker Studio 데이터 소스 연결 (Google Sheets 브릿지)
+
+> ⚠️ **변경 사항**: 기존 PostgreSQL 커넥터 + 공개 TCP 터널(`pinggy-free.link`) 방식은 무료 터널 만료로 폐기되었습니다. 현재는 **CSV 피드 → Google Sheets `IMPORTDATA` → Looker Studio** 브릿지를 사용합니다.
+
+#### 1단계: CSV 피드 엔드포인트
+앱이 분석 뷰를 CSV로 노출합니다 (`LOOKER_API_KEY` 환경변수로 보호, 기본값 `looker-demo-2026`):
+
+| 데이터셋 | URL |
+| :--- | :--- |
+| 통합 관제 | `https://looker-demo.devfor.link/looker-api/overview?key=LOOKER_API_KEY` |
+| 매출 | `https://looker-demo.devfor.link/looker-api/sales?key=LOOKER_API_KEY` |
+| 생산 | `https://looker-demo.devfor.link/looker-api/production?key=LOOKER_API_KEY` |
+| 할인 | `https://looker-demo.devfor.link/looker-api/discounts?key=LOOKER_API_KEY` |
+
+* 선택 쿼리: `&from=YYYY-MM-DD&to=YYYY-MM-DD` (기간 필터)
+* `date` 컬럼은 KST 기준 `YYYY-MM-DD`로 출력됩니다.
+
+#### 2단계: Google Sheets 브릿지
+1. 새 Google 시트 생성 → 데이터셋별 탭 추가 (`overview`, `sales`, `production`, `discounts`)
+2. 각 탭 `A1` 셀에 입력:
+   ```
+   =IMPORTDATA("https://looker-demo.devfor.link/looker-api/overview?key=LOOKER_API_KEY")
+   ```
+   (데이터셋명만 바꿔서 4개 탭에 동일 적용)
+3. `IMPORTDATA`는 약 1시간 주기로 자동 갱신됩니다.
+
+#### 3단계: Looker Studio 연결
 1. [Google Looker Studio](https://lookerstudio.google.com/) 접속 → **[만들기] → [데이터 소스]** 클릭
-2. 커넥터 목록에서 **PostgreSQL** 선택
-3. 연결 정보 입력:
-   * **호스트**: `kugoy-211-188-49-233.run.pinggy-free.link` *(공개 TCP 터널)*
-   * **포트**: `41739`
-   * **데이터베이스**: `pos_scm`
-   * **사용자 이름**: `looker_reader`
-   * **비밀번호**: `looker-demo-reader-2026`
-   * **SSL 사용**: 활성화 (선택)
+2. 커넥터 목록에서 **Google Sheets** 선택
+3. 위 시트와 대응 탭 선택 → 첫 행을 헤더로 사용
+
+> **대안**: `Apps Script`로 `/admin/api/looker/data` JSON을 주기적 pull하여 시트에 기록하는 방식도 가능합니다. `IMPORTDATA`가 더 간단하므로 권장합니다.
 
 ---
 

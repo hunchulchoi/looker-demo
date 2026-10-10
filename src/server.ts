@@ -243,6 +243,7 @@ async function start(): Promise<void> {
       googleClientId: config.googleClientId,
       googleClientSecret: config.googleClientSecret,
       appBaseUrl: config.appBaseUrl,
+      lookerApiKey: config.lookerApiKey,
     },
   });
   removeSignalHandlers = installGracefulShutdown(app);

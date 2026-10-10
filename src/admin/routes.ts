@@ -33,6 +33,7 @@ export interface AdminRouteOptions {
   googleClientId?: string;
   googleClientSecret?: string;
   appBaseUrl?: string;
+  lookerApiKey?: string;
 }
 
 type AuthenticatedRequest = FastifyRequest & { adminActor?: string };
@@ -218,6 +219,73 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
     }
 
     return reply.code(404).send({ code: 'DB_UNAVAILABLE' });
+  });
+
+  // Looker Studio용 공개 CSV 피드 — Google Sheets IMPORTDATA 브릿지 전용
+  const lookerDatasets: Record<string, { filename: string; columns: string[]; sql: string }> = {
+    overview: {
+      filename: 'overview.csv',
+      columns: ['date', 'store_id', 'store_name', 'category', 'gross_sales', 'net_sales', 'discount_amount', 'transaction_count', 'planned_quantity', 'produced_quantity', 'waste_quantity', 'production_achievement_rate', 'waste_rate', 'discount_rate'],
+      sql: `SELECT to_char(date AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS date, store_id, store_name, category, gross_sales, net_sales, discount_amount, transaction_count, planned_quantity, produced_quantity, waste_quantity, production_achievement_rate, waste_rate, discount_rate
+            FROM v_overview_daily
+            WHERE date >= $1::timestamptz AND date <= $2::timestamptz
+            ORDER BY date ASC`,
+    },
+    sales: {
+      filename: 'sales.csv',
+      columns: ['date', 'store_id', 'store_name', 'product_id', 'product_name', 'category', 'payment_method', 'gross_sales', 'discount_amount', 'net_sales', 'transaction_count', 'quantity', 'average_transaction_value'],
+      sql: `SELECT to_char(date AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS date, store_id, store_name, product_id, product_name, category, payment_method, gross_sales, discount_amount, net_sales, transaction_count, quantity, average_transaction_value
+            FROM v_sales_daily
+            WHERE date >= $1::timestamptz AND date <= $2::timestamptz
+            ORDER BY date ASC`,
+    },
+    production: {
+      filename: 'production.csv',
+      columns: ['date', 'store_id', 'store_name', 'product_id', 'product_name', 'category', 'waste_reason', 'planned_quantity', 'produced_quantity', 'waste_quantity', 'defective_quantity', 'production_achievement_rate', 'waste_rate', 'estimated_loss_amount'],
+      sql: `SELECT to_char(date AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS date, store_id, store_name, product_id, product_name, category, waste_reason, planned_quantity, produced_quantity, waste_quantity, defective_quantity, production_achievement_rate, waste_rate, estimated_loss_amount
+            FROM v_production_daily
+            WHERE date >= $1::timestamptz AND date <= $2::timestamptz
+            ORDER BY date ASC`,
+    },
+    discounts: {
+      filename: 'discounts.csv',
+      columns: ['date', 'store_id', 'store_name', 'product_id', 'product_name', 'category', 'discount_type', 'discount_amount', 'gross_sales', 'net_sales', 'discounted_transaction_count', 'discount_rate'],
+      sql: `SELECT to_char(date AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS date, store_id, store_name, product_id, product_name, category, discount_type, discount_amount, gross_sales, net_sales, discounted_transaction_count, discount_rate
+            FROM v_discounts_daily
+            WHERE date >= $1::timestamptz AND date <= $2::timestamptz
+            ORDER BY date ASC`,
+    },
+  };
+
+  const csvEscape = (value: unknown): string => {
+    const text = value === null || value === undefined ? '' : String(value);
+    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+
+  app.get('/looker-api/:dataset', async (request, reply) => {
+    const { dataset } = request.params as { dataset: string };
+    const query = request.query as { key?: string; from?: string; to?: string };
+
+    if (options.lookerApiKey && query.key !== options.lookerApiKey) {
+      return reply.code(403).send({ error: 'FORBIDDEN' });
+    }
+    const spec = lookerDatasets[dataset];
+    if (!spec) return reply.code(404).send({ error: 'UNKNOWN_DATASET' });
+    if (!options.pool) return reply.code(503).send({ error: 'DB_UNAVAILABLE' });
+
+    const from = query.from && /^\d{4}-\d{2}-\d{2}$/.test(query.from) ? query.from : '1970-01-01';
+    const to = query.to && /^\d{4}-\d{2}-\d{2}$/.test(query.to) ? query.to : '2099-12-31';
+
+    const { rows } = await options.pool.query(spec.sql, [`${from}T00:00:00+09:00`, `${to}T23:59:59+09:00`]);
+    const lines = [spec.columns.join(',')];
+    for (const row of rows) {
+      lines.push(spec.columns.map((column) => csvEscape(row[column])).join(','));
+    }
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Cache-Control', 'public, max-age=300')
+      .header('Content-Disposition', `inline; filename="${spec.filename}"`)
+      .send(lines.join('\n') + '\n');
   });
 
   // Ingestion Activity Matrix API (세로축: 수집항목, 가로축: 오늘 10분단위 시간)
