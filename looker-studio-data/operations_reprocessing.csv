@@ -1,0 +1,7 @@
+id,created_at,store_id,data_type,requested_from,requested_to,status,inserted_count,updated_count,quarantined_count,failed_count
+6,Sun Sep 06 2026 06:54:53 GMT+0000 (Coordinated Universal Time),,sales,Sun Aug 30 2026 06:54:44 GMT+0000 (Coordinated Universal Time),Sun Sep 06 2026 06:54:44 GMT+0000 (Coordinated Universal Time),SUCCEEDED,0,0,0,0
+5,Sun Sep 06 2026 06:54:44 GMT+0000 (Coordinated Universal Time),,discounts,Sun Aug 30 2026 06:54:44 GMT+0000 (Coordinated Universal Time),Sun Sep 06 2026 06:54:44 GMT+0000 (Coordinated Universal Time),SUCCEEDED,0,0,0,0
+4,Sat Sep 05 2026 06:54:50 GMT+0000 (Coordinated Universal Time),,sales,Sat Aug 29 2026 06:54:44 GMT+0000 (Coordinated Universal Time),Sat Sep 05 2026 06:54:44 GMT+0000 (Coordinated Universal Time),SUCCEEDED,0,0,0,0
+3,Sat Sep 05 2026 06:54:44 GMT+0000 (Coordinated Universal Time),,discounts,Sat Aug 29 2026 06:54:44 GMT+0000 (Coordinated Universal Time),Sat Sep 05 2026 06:54:44 GMT+0000 (Coordinated Universal Time),SUCCEEDED,0,0,0,0
+2,Fri Sep 04 2026 06:54:52 GMT+0000 (Coordinated Universal Time),,sales,Fri Aug 28 2026 06:54:45 GMT+0000 (Coordinated Universal Time),Fri Sep 04 2026 06:54:45 GMT+0000 (Coordinated Universal Time),SUCCEEDED,0,0,0,0
+1,Fri Sep 04 2026 06:54:45 GMT+0000 (Coordinated Universal Time),,discounts,Fri Aug 28 2026 06:54:45 GMT+0000 (Coordinated Universal Time),Fri Sep 04 2026 06:54:45 GMT+0000 (Coordinated Universal Time),SUCCEEDED,0,0,0,0

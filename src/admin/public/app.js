@@ -233,6 +233,7 @@
     var btnViewBuiltin = document.getElementById('btn-view-builtin');
     var bannerSwitchBuiltin = document.getElementById('banner-switch-builtin');
     var guideBanner = document.getElementById('lookerstudio-guide-banner');
+    var staticBanner = document.getElementById('lookerstudio-static-banner');
 
     function setLookerView(mode) {
       if (!lookerFrame) return;
@@ -247,6 +248,7 @@
           btnViewCloud.setAttribute('aria-selected', 'false');
         }
         if (guideBanner) guideBanner.style.display = 'none';
+        if (staticBanner) staticBanner.style.display = 'none';
       } else {
         lookerFrame.setAttribute('src', 'https://lookerstudio.google.com/embed/reporting/26f909fc-3e8c-4adb-93f7-e347e98a0e39');
         if (btnViewCloud) {
@@ -258,6 +260,7 @@
           btnViewBuiltin.setAttribute('aria-selected', 'false');
         }
         if (guideBanner) guideBanner.style.display = 'flex';
+        if (staticBanner) staticBanner.style.display = 'flex';
       }
     }
 

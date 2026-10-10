@@ -43,6 +43,10 @@
 ### 3.2 Looker Studio 데이터 소스 연결 (Google Sheets 브릿지)
 
 > ⚠️ **변경 사항**: 기존 PostgreSQL 커넥터 + 공개 TCP 터널(`pinggy-free.link`) 방식은 무료 터널 만료로 폐기되었습니다. 현재는 **CSV 피드 → Google Sheets `IMPORTDATA` → Looker Studio** 브릿지를 사용합니다.
+>
+> ⚠️ **Cloudflare 환경 주의 (2026-10 확인)**: `devfor.link`가 Cloudflare 프록시 뒤에 있고 **Bot Fight Mode**가 Google Sheets fetcher(`GoogleDocs; apps-spreadsheets` UA)에 Managed Challenge를 걸어 `IMPORTDATA`가 실패합니다. 해결 방법:
+> 1. **WAF skip rule**: CF 대시보드 → Security → WAF → `/looker-api*` 경로(또는 Google ASN)에 Bot Fight Mode 우회 규칙 추가 — 실시간 피드 유지 가능
+> 2. **고정 데이터**: `looker-studio-data/`의 CSV 스냅샷을 시트에 직접 업로드(파일 → 가져오기 → 현재 시트 바꾸기) — Cloudflare 우회 없이 확실, 데이터는 스냅샷 시점으로 고정
 
 #### 1단계: CSV 피드 엔드포인트
 앱이 분석 뷰를 CSV로 노출합니다 (`LOOKER_API_KEY` 환경변수로 보호, 기본값 `looker-demo-2026`):
