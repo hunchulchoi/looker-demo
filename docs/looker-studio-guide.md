@@ -46,7 +46,7 @@
 >
 > ⚠️ **Cloudflare 환경 주의 (2026-10 확인)**: `devfor.link`가 Cloudflare 프록시 뒤에 있고 **Bot Fight Mode**가 Google Sheets fetcher(`GoogleDocs; apps-spreadsheets` UA)에 Managed Challenge를 걸어 `IMPORTDATA`가 실패합니다. 해결 방법:
 > 1. **WAF skip rule**: CF 대시보드 → Security → WAF → `/looker-api*` 경로(또는 Google ASN)에 Bot Fight Mode 우회 규칙 추가 — 실시간 피드 유지 가능
-> 2. **고정 데이터**: `looker-studio-data/`의 CSV 스냅샷을 시트에 직접 업로드(파일 → 가져오기 → 현재 시트 바꾸기) — Cloudflare 우회 없이 확실, 데이터는 스냅샷 시점으로 고정
+> 2. **고정 데이터**: `/looker-api` CSV 응답을 파일로 저장해 시트에 직접 업로드(파일 → 가져오기 → 현재 시트 바꾸기) — Cloudflare 우회 없이 확실, 데이터는 스냅샷 시점으로 고정
 
 #### 1단계: CSV 피드 엔드포인트
 앱이 분석 뷰를 CSV로 노출합니다 (`LOOKER_API_KEY` 환경변수로 보호, 기본값 `looker-demo-2026`):
