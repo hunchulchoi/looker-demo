@@ -53,8 +53,12 @@
 | 매출 | `https://looker-demo.devfor.link/looker-api/sales?key=LOOKER_API_KEY` |
 | 생산 | `https://looker-demo.devfor.link/looker-api/production?key=LOOKER_API_KEY` |
 | 할인 | `https://looker-demo.devfor.link/looker-api/discounts?key=LOOKER_API_KEY` |
+| 파이프라인 건전성 | `https://looker-demo.devfor.link/looker-api/operations_health?key=LOOKER_API_KEY` |
+| 수집 실패 로그 | `https://looker-demo.devfor.link/looker-api/operations_failures?key=LOOKER_API_KEY` |
+| 격리 레코드 | `https://looker-demo.devfor.link/looker-api/operations_quarantine?key=LOOKER_API_KEY` |
+| 재수집 작업 큐 | `https://looker-demo.devfor.link/looker-api/operations_reprocessing?key=LOOKER_API_KEY` |
 
-* 선택 쿼리: `&from=YYYY-MM-DD&to=YYYY-MM-DD` (기간 필터)
+* 선택 쿼리: `&from=YYYY-MM-DD&to=YYYY-MM-DD` (기간 필터, 일별 데이터셋 한정)
 * `date` 컬럼은 KST 기준 `YYYY-MM-DD`로 출력됩니다.
 
 #### 2단계: Google Sheets 브릿지

@@ -255,6 +255,34 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
             WHERE date >= $1::timestamptz AND date <= $2::timestamptz
             ORDER BY date ASC`,
     },
+    operations_health: {
+      filename: 'operations_health.csv',
+      columns: ['source_system', 'data_type', 'last_success_at', 'last_api_call_at', 'last_data_at', 'latency_seconds', 'consecutive_failure_count', 'retry_backoff_ms', 'health_status', 'last_run_status', 'throughput_per_minute', 'last_failure_at', 'last_successful_run_at', 'collection_latency_seconds', 'data_freshness_seconds'],
+      sql: `SELECT source_system, data_type, last_success_at, last_api_call_at, last_data_at, latency_seconds, consecutive_failure_count, retry_backoff_ms, health_status, last_run_status, throughput_per_minute, last_failure_at, last_successful_run_at, collection_latency_seconds, data_freshness_seconds
+            FROM v_ingestion_health_snapshot
+            ORDER BY source_system, data_type`,
+    },
+    operations_failures: {
+      filename: 'operations_failures.csv',
+      columns: ['created_at', 'data_type', 'source_system', 'status_code', 'attempt_count', 'error_message'],
+      sql: `SELECT created_at, data_type, source_system, status_code, attempt_count, error_message
+            FROM v_ingestion_failures_open
+            ORDER BY created_at DESC`,
+    },
+    operations_quarantine: {
+      filename: 'operations_quarantine.csv',
+      columns: ['created_at', 'source_system', 'data_type', 'source_record_id', 'reason', 'payload_summary'],
+      sql: `SELECT created_at, source_system, data_type, source_record_id, reason, payload_summary
+            FROM v_quarantined_records_dashboard
+            ORDER BY created_at DESC`,
+    },
+    operations_reprocessing: {
+      filename: 'operations_reprocessing.csv',
+      columns: ['id', 'created_at', 'store_id', 'data_type', 'requested_from', 'requested_to', 'status', 'inserted_count', 'updated_count', 'quarantined_count', 'failed_count'],
+      sql: `SELECT id, created_at, store_id, data_type, requested_from, requested_to, status, inserted_count, updated_count, quarantined_count, failed_count
+            FROM v_reprocessing_jobs_status
+            ORDER BY created_at DESC`,
+    },
   };
 
   const csvEscape = (value: unknown): string => {
@@ -276,7 +304,8 @@ export function registerAdminRoutes(app: FastifyInstance, options: AdminRouteOpt
     const from = query.from && /^\d{4}-\d{2}-\d{2}$/.test(query.from) ? query.from : '1970-01-01';
     const to = query.to && /^\d{4}-\d{2}-\d{2}$/.test(query.to) ? query.to : '2099-12-31';
 
-    const { rows } = await options.pool.query(spec.sql, [`${from}T00:00:00+09:00`, `${to}T23:59:59+09:00`]);
+    const params = spec.sql.includes('$1') ? [`${from}T00:00:00+09:00`, `${to}T23:59:59+09:00`] : [];
+    const { rows } = await options.pool.query(spec.sql, params);
     const lines = [spec.columns.join(',')];
     for (const row of rows) {
       lines.push(spec.columns.map((column) => csvEscape(row[column])).join(','));

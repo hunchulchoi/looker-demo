@@ -45,8 +45,6 @@ services:
         aliases:
           - looker-demo-app
     labels:
-      - sablier.enable=true
-      - sablier.group=looker-demo
       - traefik.enable=true
       - traefik.docker.allownonrunning=true
       - traefik.docker.network=traefik_default
@@ -56,7 +54,7 @@ services:
       - traefik.http.routers.looker-demo-app.tls.certresolver=letsencrypt
       - traefik.http.routers.looker-demo-app.priority=100
       - traefik.http.routers.looker-demo-app.service=looker-demo-app
-      - traefik.http.routers.looker-demo-app.middlewares=crowdsec-bouncer@file,global-ratelimit@file,sablier-looker-demo@file
+      - traefik.http.routers.looker-demo-app.middlewares=crowdsec-bouncer@file,global-ratelimit@file
       - traefik.http.services.looker-demo-app.loadbalancer.server.port=3000
 
   grafana:
