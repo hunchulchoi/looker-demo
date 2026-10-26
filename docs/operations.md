@@ -58,7 +58,7 @@ docker compose up -d
 COOKIE_JAR=/tmp/pos-scm-admin-cookie.txt
 read -rsp "운영 콘솔 비밀번호: " ADMIN_PASSWORD && echo
 export ADMIN_PASSWORD
-docker run --rm -i -e ADMIN_PASSWORD node:22-bookworm-slim \
+docker run --rm -i -e ADMIN_PASSWORD node:22.23.4-bookworm-slim \
   node -e 'process.stdout.write(JSON.stringify({password:process.env.ADMIN_PASSWORD}))' | \
   curl --fail --silent --show-error -c "$COOKIE_JAR" \
     -H 'content-type: application/json' --data-binary @- \
@@ -269,7 +269,7 @@ curl --fail http://localhost:3000/health
 cp .env .env.before-role-rotation
 chmod 600 .env .env.before-role-rotation
 
-NEW_APP_DB_PASSWORD="$(docker run --rm node:22-bookworm-slim node -e 'process.stdout.write(require("node:crypto").randomBytes(36).toString("base64url"))')"
+NEW_APP_DB_PASSWORD="$(docker run --rm node:22.23.4-bookworm-slim node -e 'process.stdout.write(require("node:crypto").randomBytes(36).toString("base64url"))')"
 export NEW_APP_DB_PASSWORD
 docker compose exec -T postgres psql -U postgres -d "$POSTGRES_DB" \
   --set=app_password="$NEW_APP_DB_PASSWORD" <<'SQL'
@@ -282,7 +282,7 @@ docker compose up -d --no-deps --force-recreate app
 curl --fail http://localhost:3000/health
 unset NEW_APP_DB_PASSWORD
 
-NEW_GRAFANA_READER_PASSWORD="$(docker run --rm node:22-bookworm-slim node -e 'process.stdout.write(require("node:crypto").randomBytes(36).toString("base64url"))')"
+NEW_GRAFANA_READER_PASSWORD="$(docker run --rm node:22.23.4-bookworm-slim node -e 'process.stdout.write(require("node:crypto").randomBytes(36).toString("base64url"))')"
 export NEW_GRAFANA_READER_PASSWORD
 docker compose exec -T postgres psql -U postgres -d "$POSTGRES_DB" \
   --set=reader_password="$NEW_GRAFANA_READER_PASSWORD" <<'SQL'

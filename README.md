@@ -31,7 +31,7 @@ cp .env.example .env
 아래 명령은 Docker로 서로 다른 난수 4개를 출력합니다. 각 줄을 위 네 항목에 하나씩 붙여 넣으세요. `.env`는 Git에 포함되지 않습니다.
 
 ```bash
-docker run --rm node:22-bookworm-slim node -e 'const {randomBytes}=require("node:crypto");for(let i=0;i<4;i+=1)console.log(randomBytes(36).toString("base64url"))'
+docker run --rm node:22.23.4-bookworm-slim node -e 'const {randomBytes}=require("node:crypto");for(let i=0;i<4;i+=1)console.log(randomBytes(36).toString("base64url"))'
 ```
 
 ### 2.2 운영 콘솔 비밀번호 해시 만들기
@@ -43,7 +43,7 @@ read -rsp "운영 콘솔 비밀번호: " ADMIN_PASSWORD && echo
 export ADMIN_PASSWORD
 docker run --rm -e ADMIN_PASSWORD \
   -v "$PWD/scripts/admin-password-hash.mjs:/tmp/admin-password-hash.mjs:ro" \
-  node:22-bookworm-slim node /tmp/admin-password-hash.mjs
+  node:22.23.4-bookworm-slim node /tmp/admin-password-hash.mjs
 unset ADMIN_PASSWORD
 ```
 

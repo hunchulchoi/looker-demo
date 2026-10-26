@@ -67,7 +67,7 @@ API로 git 설정 변경 시 기존 `Env`를 GET해 그대로 포함할 것.
   `grafana_data` 볼륨은 배포에서 제외(`/var/lib/grafana` 아래 baked 대시보드와 충돌).
   로컬 `docker-compose.yml`은 기존대로 bind mount 사용.
 - `docker-compose.yml` + `compose.traefik.yml` — 로컬/수동 배포용 원본. deploy 파일은 둘의 병합본.
-- `Dockerfile` — node:22-bookworm-slim 2단계 (build → runtime).
+- `Dockerfile` — node:22.23.4-bookworm-slim 2단계 (build → runtime).
   컨테이너 시작 시 `dist/db/migrate.js`가 마이그레이션을 실행한다.
 - 스택 Env의 `ADMIN_PASSWORD_HASH`는 `scrypt$<salt>$<hash>` 형태라 Portainer가
   env-file로 주입할 때 `$`가 변수 인터폴레이션된다 — 값의 `$`를 `$$`로 이스케이프해 저장.

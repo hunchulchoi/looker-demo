@@ -27,7 +27,7 @@
 
 | 구성요소 | 고정 버전/이미지 | 주요 라이선스 | 공식 정보 |
 | --- | --- | --- | --- |
-| Node.js | `node:22-bookworm-slim` | MIT(Node.js), 이미지 내 Debian 패키지별 라이선스 | <https://github.com/nodejs/node/blob/main/LICENSE> |
+| Node.js | `node:22.23.4-bookworm-slim` | MIT(Node.js), 이미지 내 Debian 패키지별 라이선스 | <https://github.com/nodejs/node/blob/main/LICENSE> |
 | PostgreSQL | `postgres:16-bookworm` | PostgreSQL License, 이미지 내 Debian 패키지별 라이선스 | <https://www.postgresql.org/about/licence/> |
 | Grafana OSS | `grafana/grafana:13.2.0` | AGPL-3.0 | <https://github.com/grafana/grafana/blob/main/LICENSE> |
 
